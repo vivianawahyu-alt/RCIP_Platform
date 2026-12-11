@@ -14,6 +14,7 @@ from app.copilot.router import router as copilot_router
 from app.corpus.review import router as review_router
 from app.corpus.router import router as corpus_router
 from app.corpus.sources import router as sources_router  # FR-RKM-001 registri sumber
+from app.corpus.autofetch import router as autofetch_router  # pengambilan dokumen otomatis (scheduled job)
 from app.platform.router import router as platform_router
 from app.shared.config import settings
 from app.shared.errors import register_error_handlers
@@ -38,8 +39,14 @@ async def lifespan(_app: FastAPI):
         except Exception:  # noqa: BLE001
             logging.getLogger("rcip.corpus_sync").exception(
                 "Impor korpus tim gagal; jalankan alembic upgrade head lalu docker compose restart api")
+    job = None
+    if settings.AUTOFETCH_ENABLED:  # job terjadwal harian di dalam proses api (tanpa Redis/Celery)
+        import asyncio
+        from app.corpus.autofetch import scheduler_loop
+        job = asyncio.create_task(scheduler_loop())
     yield
-
+    if job:
+        job.cancel()
 
 app = FastAPI(title=settings.PROJECT_NAME, version="1.0.0", docs_url="/docs", lifespan=lifespan,
               description="RCIP API — kontrak v1. Semua endpoint (kecuali /auth/login dan /health) memerlukan Bearer JWT.")
@@ -51,6 +58,7 @@ register_error_handlers(app)
 app.include_router(platform_router, prefix="/api/v1")
 app.include_router(corpus_router)
 app.include_router(sources_router)
+app.include_router(autofetch_router)
 app.include_router(review_router)
 app.include_router(compliance_router)
 app.include_router(applicability_router)
