@@ -26,6 +26,10 @@ class Settings(BaseSettings):
     # & impor otomatis saat api menyala. Set false di .env untuk mematikan.
     CORPUS_SYNC_AUTO: bool = True
 
+    # Pengambilan dokumen otomatis (app/corpus/autofetch.py). Aktifkan di server hosting saja.
+    AUTOFETCH_ENABLED: bool = False
+    AUTOFETCH_HOUR_UTC: int = 1  # 01:00 UTC = 08:00 WIB
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     def check_required(self) -> None:

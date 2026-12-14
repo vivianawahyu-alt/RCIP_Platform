@@ -16,6 +16,8 @@ celery_app.conf.beat_schedule = {
     "outbox-every-10s": {"task": "app.worker.publish_outbox_events", "schedule": 10.0},
     # FR-RKM-010: cek dokumen NOT_YET_IN_FORCE yang tanggal berlakunya sudah tiba, setiap jam
     "activate-due-documents-hourly": {"task": "app.worker.activate_due_documents", "schedule": 3600.0},
+    # pengambilan dokumen regulasi otomatis dari daftar pantau, sekali sehari
+    "autofetch-daily": {"task": "app.worker.autofetch_documents", "schedule": 86400.0},
 }
 
 def process_outbox(db) -> int:
@@ -51,5 +53,14 @@ def activate_due_documents() -> int:
         n = len(run(db))
         db.commit()
         return n
+    finally:
+        db.close()
+
+@celery_app.task
+def autofetch_documents() -> int:
+    from app.corpus.autofetch import run
+    db = SessionLocal()
+    try:
+        return sum(r["status"] == "INGESTED" for r in run(db))
     finally:
         db.close()

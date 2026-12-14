@@ -1,0 +1,345 @@
+"""Pengambilan & pengolahan dokumen regulasi otomatis (scheduled job).
+
+Alur satu entri daftar pantau (data/autofetch_watchlist.json):
+  1. unduh berkas dari download_url (batas 30 MB, signature PDF dicek)
+  2. tolak duplikat byte-per-byte (sha256 sama dengan versi yang sudah ada)
+  3. cari sumber ACTIVE yang mengizinkan origin_url (aturan registri sumber FR-RKM-001)
+  4. ekstraksi teks (lapisan teks PDF; halaman pindaian lewat OCR Tesseract)
+  5. identifikasi metadata aturan: nomor, jenis, judul, tanggal ditetapkan/diundangkan, tanggal berlaku
+     - pola baku (selalu jalan) + LLM bila OPENAI_API_KEY diisi (hasil LLM dipakai hanya bila lolos validasi)
+  6. validasi metadata (wajib ada, nomor & judul tertulis verbatim di teks, pola nomor, urutan tanggal)
+  7. simpan: dokumen baru (atau versi baru dokumen yang nomornya sama) -> segmentasi pasal -> versi SEGMENTED_DRAFT
+  8. klasifikasi label tema/populasi (aturan kata kunci + LLM bila tersedia; nilai wajib dari taksonomi terkendali)
+  9. semua hasil berstatus draf/SUGGESTED: Analis tetap memeriksa & menerbitkan (human-in-the-loop)
+
+Dijalankan oleh:  python -m app.corpus.autofetch      (Railway Cron / Celery beat / manual)
+"""
+import hashlib
+import json
+import logging
+import re
+import sys
+from datetime import date, datetime, timezone
+from pathlib import Path
+from typing import Optional
+from uuid import uuid4
+
+import httpx
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, ValidationError
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.corpus import catalog, services
+from app.corpus.models import Document, DocumentVersion, RegulatorySource, TaxonomyLabel
+from app.corpus.sources import normalise_url, url_allowed
+from app.platform.governance import audit
+from app.platform.models import AppUser, AuditEvent
+from app.platform.permissions import require
+from app.shared.config import settings
+from app.shared.database import get_db
+from app.shared.schemas import ResponseWrapper
+from app.shared.storage import put_object
+
+logger = logging.getLogger("rcip.autofetch")
+ROOT = Path(__file__).resolve().parents[2]
+WATCHLIST = ROOT / "data" / "autofetch_watchlist.json"
+MAX_BYTES = 30 * 1024 * 1024
+
+# ------------------------------------------------------------------ metadata: pola baku
+_TYPES = [  # (penanda judul di halaman depan, jenis instrumen, penerbit)
+    (r"SURAT\s+EDARAN\s+OTORITAS\s+JASA\s+KEUANGAN", "SEOJK", "Otoritas Jasa Keuangan"),
+    (r"PERATURAN\s+OTORITAS\s+JASA\s+KEUANGAN", "POJK", "Otoritas Jasa Keuangan"),
+    (r"PERATURAN\s+ANGGOTA\s+DEWAN\s+GUBERNUR", "PADG", "Bank Indonesia"),
+    (r"PERATURAN\s+BANK\s+INDONESIA", "PBI", "Bank Indonesia"),
+    (r"PERATURAN\s+PEMERINTAH\s+PENGGANTI\s+UNDANG", "PERPPU", "Pemerintah Republik Indonesia"),
+    (r"PERATURAN\s+PEMERINTAH", "PP", "Pemerintah Republik Indonesia"),
+    (r"PERATURAN\s+PRESIDEN", "PERPRES", "Pemerintah Republik Indonesia"),
+    (r"UNDANG-UNDANG\s+REPUBLIK\s+INDONESIA", "UU", "Pemerintah Republik Indonesia"),
+]
+_MONTHS = {m: i + 1 for i, m in enumerate(["januari", "februari", "maret", "april", "mei", "juni", "juli",
+                                            "agustus", "september", "oktober", "november", "desember"])}
+_DATE = r"(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})"
+
+
+def _ws(s: str) -> str:
+    return re.sub(r"\s+", " ", s or "").strip()
+
+
+def _to_date(d: str, m: str, y: str) -> Optional[date]:
+    try:
+        return date(int(y), _MONTHS[m.lower()], int(d))
+    except (KeyError, ValueError):
+        return None
+
+
+class Metadata(BaseModel):
+    canonical_number: Optional[str] = None
+    instrument_type: Optional[str] = None
+    issuer: Optional[str] = None
+    title_id: Optional[str] = None
+    enacted_date: Optional[date] = None
+    promulgated_date: Optional[date] = None
+    effective_date: Optional[date] = None
+    gazette_ref: Optional[str] = None
+    effective_basis: Optional[str] = None  # TEKS (tertulis di Pasal penutup) | ASUMSI (perlu dicek analis)
+    method: str = "RULE"  # RULE | LLM
+
+
+def rule_metadata(text: str) -> Metadata:
+    """Membaca halaman depan peraturan Indonesia: JENIS ... NOMOR ... TENTANG <judul> DENGAN RAHMAT ..."""
+    head = _ws(text[:6000])
+    meta = Metadata()
+    for pat, kind, issuer in _TYPES:
+        if re.search(pat, head, re.I):
+            meta.instrument_type, meta.issuer = kind, issuer
+            break
+    m = re.search(r"NOMOR\s+([0-9A-Z][0-9A-Z ./-]*?)\s+TENTANG\s+(.+?)\s+(?:DENGAN\s+RAHMAT|DEWAN\s+KOMISIONER|Yth\.|Kepada)",
+                  head, re.I)
+    if m:
+        number = m.group(1).strip()
+        meta.canonical_number = catalog.normalise_number(
+            f"NOMOR {number}" if re.fullmatch(r"\d+\s+TAHUN\s+\d{4}", number, re.I) else number)
+        meta.title_id = catalog.normalise_title(m.group(2)).upper()
+    flat = _ws(text)
+    if (d := re.search(r"Ditetapkan\s+di\s+\w+\s+pada\s+tanggal\s+" + _DATE, flat, re.I)):
+        meta.enacted_date = _to_date(*d.groups())
+    if (d := re.search(r"Diundangkan\s+di\s+\w+\s+pada\s+tanggal\s+" + _DATE, flat, re.I)):
+        meta.promulgated_date = _to_date(*d.groups())
+        # nomor lembaran negara tercantum tepat setelah blok "Diundangkan" (bukan rujukan di bagian Mengingat)
+        if (g := re.search(r"LEMBARAN\s+NEGARA\s+REPUBLIK\s+INDONESIA\s+TAHUN\s+\d{4}\s+NOMOR\s+\d+",
+                           flat[d.end():d.end() + 600], re.I)):
+            meta.gazette_ref = g.group(0).upper()
+    # tanggal berlaku menurut Pasal penutup; bila tidak terbaca, dipakai tanggal diundangkan + ditandai ASUMSI
+    if re.search(r"mulai\s+berlaku\s+pada\s+tanggal\s+diundangkan", flat, re.I) and meta.promulgated_date:
+        meta.effective_date, meta.effective_basis = meta.promulgated_date, "TEKS"
+    elif re.search(r"mulai\s+berlaku\s+pada\s+tanggal\s+ditetapkan", flat, re.I) and meta.enacted_date:
+        meta.effective_date, meta.effective_basis = meta.enacted_date, "TEKS"
+    else:
+        meta.effective_date = meta.promulgated_date or meta.enacted_date
+        meta.effective_basis = "ASUMSI" if meta.effective_date else None
+    return meta
+
+
+# ------------------------------------------------------------------ metadata & label: LLM (opsional)
+class LlmLabels(BaseModel):
+    THEME: list[str] = []
+    POPULATION: list[str] = []
+
+
+class LlmOut(BaseModel):
+    canonical_number: Optional[str] = None
+    instrument_type: Optional[str] = None
+    title_id: Optional[str] = None
+    enacted_date: Optional[date] = None
+    promulgated_date: Optional[date] = None
+    effective_date: Optional[date] = None
+    labels: LlmLabels = LlmLabels()
+
+
+def llm_metadata(text: str, allowed: dict[str, set[str]]) -> Optional[LlmOut]:
+    """Satu panggilan LLM untuk metadata + label. None bila tidak ada API key atau keluaran tidak valid."""
+    if not settings.OPENAI_API_KEY:
+        return None
+    from app.ai.gateway import AIUnavailableException, _openai_call
+    template = (ROOT / "app" / "ai" / "templates" / "metadata_v1.txt").read_text(encoding="utf-8")
+    prompt = (template.replace("{themes}", "; ".join(sorted(allowed["THEME"])))
+                      .replace("{populations}", "; ".join(sorted(allowed["POPULATION"])))
+                      .replace("{document_text}", text[:8000]))
+    try:
+        return LlmOut.model_validate_json(_openai_call(prompt))
+    except (AIUnavailableException, ValidationError) as e:
+        logger.warning("LLM metadata tidak dipakai: %s", str(e)[:200])
+        return None
+
+
+# ------------------------------------------------------------------ validasi
+def validate(meta: Metadata, text: str) -> list[str]:
+    """Daftar masalah. Kosong = lolos. Masalah 'WAJIB:' menggagalkan entri; lainnya hanya peringatan."""
+    issues: list[str] = []
+    flat = _ws(text).upper()
+    for f in ("canonical_number", "instrument_type", "title_id", "effective_date"):
+        if not getattr(meta, f):
+            issues.append(f"WAJIB: {f} tidak terbaca")
+    if meta.canonical_number and re.sub(r"\s", "", meta.canonical_number.upper()) not in re.sub(r"\s", "", flat):
+        if not meta.canonical_number.upper().startswith("NOMOR "):
+            issues.append("WAJIB: nomor tidak tertulis verbatim di teks (grounding gagal)")
+    if meta.title_id and _ws(meta.title_id).upper()[:60] not in flat:
+        issues.append("WAJIB: judul tidak tertulis verbatim di teks (grounding gagal)")
+    if meta.canonical_number and catalog.number_anomaly(meta.canonical_number, meta.instrument_type):
+        issues.append("PERINGATAN: pola nomor tidak lazim untuk jenis instrumen ini")
+    if meta.enacted_date and meta.promulgated_date and meta.promulgated_date < meta.enacted_date:
+        issues.append("PERINGATAN: tanggal diundangkan lebih awal dari tanggal ditetapkan")
+    for f in ("enacted_date", "promulgated_date"):
+        v = getattr(meta, f)
+        if v and not (date(1945, 1, 1) <= v <= date.today()):
+            issues.append(f"WAJIB: {f} di luar rentang wajar")
+    if meta.effective_basis == "ASUMSI":
+        issues.append("PERINGATAN: tanggal berlaku tidak tertulis eksplisit; dipakai tanggal diundangkan/ditetapkan, cek Pasal penutup")
+    return issues
+
+
+def merge(rule: Metadata, llm: Optional[LlmOut], text: str) -> Metadata:
+    """Nilai LLM menggantikan pola baku hanya bila lolos grounding (tertulis di teks)."""
+    if not llm:
+        return rule
+    cand = rule.model_copy(update={k: v for k, v in llm.model_dump(exclude={"labels"}).items() if v})
+    cand.method = "LLM"
+    cand.canonical_number = catalog.normalise_number(cand.canonical_number) if cand.canonical_number else None
+    cand.title_id = catalog.normalise_title(cand.title_id).upper() if cand.title_id else None
+    if llm.effective_date:
+        cand.effective_basis = "LLM"
+    hard = [i for i in validate(cand, text) if i.startswith("WAJIB")]
+    return rule if hard else cand
+
+
+# ------------------------------------------------------------------ satu entri
+def _fetch(url: str) -> bytes:
+    with httpx.Client(timeout=60, follow_redirects=True, headers={"User-Agent": "RCIP-capstone/1.0"}) as c:
+        r = c.get(url)
+        r.raise_for_status()
+        if len(r.content) > MAX_BYTES:
+            raise ValueError("berkas lebih dari 30 MB")
+        return r.content
+
+
+def process_entry(db, entry: dict) -> dict:
+    url, origin = entry["download_url"], normalise_url(entry.get("origin_url") or entry["download_url"])
+    result = {"download_url": url, "origin_url": origin}
+    data = _fetch(url)
+    if b"%PDF-" not in data[:1024]:
+        return {**result, "status": "SKIPPED", "reason": "bukan berkas PDF"}
+    digest = hashlib.sha256(data).hexdigest()
+    twin = db.scalar(select(DocumentVersion).where(DocumentVersion.sha256 == digest))
+    if twin:
+        return {**result, "status": "SKIPPED", "reason": "berkas sudah ada (sha256 sama)"}
+    source = next((s for s in db.scalars(select(RegulatorySource).where(RegulatorySource.status == "ACTIVE"))
+                   if url_allowed(s, origin)), None)
+    if not source:
+        return {**result, "status": "SKIPPED", "reason": "tidak ada sumber ACTIVE yang mengizinkan origin_url"}
+
+    text = services.extract_text("dokumen.pdf", data).text
+    from app.corpus.review import RULE_DIMENSIONS, allowed_values, suggest_labels
+    allowed = {d: allowed_values(db, d) for d in RULE_DIMENSIONS}
+    llm = llm_metadata(text, allowed)
+    meta = merge(rule_metadata(text), llm, text)
+    issues = validate(meta, text)
+    if any(i.startswith("WAJIB") for i in issues):
+        audit(db, None, "AUTOFETCH_REJECTED", "regulatory_source", source.id,
+              after={"origin_url": origin, "issues": issues, "metadata": meta.model_dump(mode="json")})
+        db.commit()
+        return {**result, "status": "NEEDS_MANUAL", "issues": issues, "metadata": meta.model_dump(mode="json")}
+
+    doc = catalog.find_same_number(db, meta.canonical_number)
+    created = doc is None
+    if created:
+        doc = Document(source_id=source.id, canonical_number=meta.canonical_number,
+                       instrument_type=meta.instrument_type, issuer=meta.issuer or source.issuer_name,
+                       title_id=meta.title_id, year=catalog.extract_year(meta.canonical_number)
+                       or (meta.enacted_date.year if meta.enacted_date else None),
+                       enacted_date=meta.enacted_date, promulgated_date=meta.promulgated_date,
+                       gazette_ref=meta.gazette_ref)
+        db.add(doc)
+        db.flush()
+    safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in doc.canonical_number)
+    key = f"{safe}/{uuid4().hex}.pdf"
+    now = datetime.now(timezone.utc)
+    dv, n = services.ingest_version(db, doc, "dokumen.pdf", data, meta.effective_date, origin, key, retrieved_at=now)
+    dv.file_name = Path(url.split("?")[0]).name or "dokumen.pdf"
+    dv.mime_type, dv.size_bytes = "application/pdf", len(data)
+    if not put_object(key, data, content_type="application/pdf"):
+        db.rollback()
+        return {**result, "status": "FAILED", "reason": "penyimpanan berkas gagal"}
+
+    labels = len(suggest_labels(db, doc)) if created else 0
+    if llm:  # label LLM: hanya nilai dari taksonomi terkendali, status SUGGESTED (wajib dikonfirmasi)
+        for dim in RULE_DIMENSIONS:
+            for value in getattr(llm.labels, dim):
+                exists = db.scalar(select(TaxonomyLabel.id).where(TaxonomyLabel.document_id == doc.id,
+                                                                  TaxonomyLabel.dimension == dim,
+                                                                  TaxonomyLabel.value == value))
+                if value in allowed[dim] and not exists:
+                    db.add(TaxonomyLabel(document_id=doc.id, dimension=dim, value=value, state="SUGGESTED",
+                                         source="AI", reason=f"Klasifikasi LLM ({settings.LLM_MODEL_NAME})"))
+                    labels += 1
+    report = {"metadata": meta.model_dump(mode="json"), "issues": issues, "provisions": n,
+              "method": dv.extraction_method, "ocr_pages": dv.ocr_pages, "labels_suggested": labels, "sha256": digest}
+    audit(db, None, "AUTOFETCH_INGESTED", "document_version", dv.id, after={"origin_url": origin, **report})
+    db.commit()
+    return {**result, "status": "INGESTED", "document": doc.canonical_number, "new_document": created,
+            "version": dv.version_number, **report}
+
+
+def run(db, entries: Optional[list[dict]] = None) -> list[dict]:
+    """Proses seluruh daftar pantau. Satu entri gagal tidak menghentikan entri lain."""
+    if entries is None:
+        entries = json.loads(WATCHLIST.read_text(encoding="utf-8")) if WATCHLIST.exists() else []
+    out = []
+    for e in entries:
+        try:
+            out.append(process_entry(db, e))
+        except Exception as ex:  # noqa: BLE001
+            db.rollback()
+            logger.exception("autofetch gagal untuk %s", e.get("download_url"))
+            out.append({"download_url": e.get("download_url"), "status": "FAILED", "reason": str(ex)[:300]})
+    audit(db, None, "AUTOFETCH_RUN", "autofetch", None,
+          after={"at": datetime.now(timezone.utc).isoformat(),
+                 "summary": {s: sum(r["status"] == s for r in out) for s in {r["status"] for r in out}}})
+    db.commit()
+    return out
+
+
+def _run_once() -> list[dict]:
+    from app.shared.database import SessionLocal
+    db = SessionLocal()
+    try:
+        return run(db)
+    finally:
+        db.close()
+
+
+async def scheduler_loop() -> None:
+    """Menjalankan run() setiap hari pada jam AUTOFETCH_HOUR_UTC (aktif bila AUTOFETCH_ENABLED=true)."""
+    import asyncio
+    from datetime import timedelta
+    while True:
+        now = datetime.now(timezone.utc)
+        nxt = now.replace(hour=settings.AUTOFETCH_HOUR_UTC, minute=0, second=0, microsecond=0)
+        if nxt <= now:
+            nxt += timedelta(days=1)
+        await asyncio.sleep((nxt - now).total_seconds())
+        try:
+            res = await asyncio.to_thread(_run_once)
+            logger.info("autofetch terjadwal selesai: %s", [r["status"] for r in res])
+        except Exception:  # noqa: BLE001
+            logger.exception("autofetch terjadwal gagal")
+
+
+# ------------------------------------------------------------------ endpoint (tombol "Jalankan sekarang" / demo)
+router = APIRouter(prefix="/api/v1/corpus/autofetch", tags=["corpus-autofetch"])
+RUNNER = require("ingestion", "X")  # Analis Regulasi & Administrator Sistem (sama dengan unggah manual)
+
+
+@router.post("/run", response_model=ResponseWrapper[list])
+def run_now(db: Session = Depends(get_db), user: AppUser = Depends(RUNNER)):
+    """Menjalankan job pengambilan otomatis sekarang juga (job yang sama dengan jadwal harian)."""
+    audit(db, user.id, "AUTOFETCH_TRIGGERED", "autofetch", None)
+    db.commit()
+    return ResponseWrapper(data=run(db))
+
+
+@router.get("/runs", response_model=ResponseWrapper[list])
+def recent_runs(db: Session = Depends(get_db), _: AppUser = Depends(RUNNER)):
+    """Riwayat 30 kejadian terakhir job (berjalan, dokumen masuk, ditolak validasi)."""
+    rows = db.scalars(select(AuditEvent).where(AuditEvent.action.like("AUTOFETCH%"))
+                      .order_by(AuditEvent.occurred_at.desc()).limit(30)).all()
+    return ResponseWrapper(data=[{"action": e.action, "at": e.occurred_at.isoformat() if e.occurred_at else None,
+                                  "object_id": str(e.object_id) if e.object_id else None, "detail": e.after_state}
+                                 for e in rows])
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    results = _run_once()
+    print(json.dumps(results, ensure_ascii=False, indent=2, default=str))
+    sys.exit(1 if any(r["status"] == "FAILED" for r in results) else 0)
