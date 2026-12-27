@@ -31,6 +31,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.corpus import catalog, services
+from app.corpus.references import detect_references
 from app.corpus.models import Document, DocumentVersion, RegulatorySource, TaxonomyLabel
 from app.corpus.sources import normalise_url, url_allowed
 from app.platform.governance import audit
@@ -224,6 +225,11 @@ def process_entry(db, entry: dict) -> dict:
     llm = llm_metadata(text, allowed)
     meta = merge(rule_metadata(text), llm, text)
     issues = validate(meta, text)
+    refs = [r.model_dump(mode="json") for r in detect_references(text, meta.canonical_number)]
+
+# pada audit NEEDS_MANUAL: after={..., "references": refs}
+# pada return NEEDS_MANUAL:  {**result, "status": "NEEDS_MANUAL", ..., "references": refs}
+# pada dict `report`:        tambahkan  "references": refs
     if any(i.startswith("WAJIB") for i in issues):
         audit(db, None, "AUTOFETCH_REJECTED", "regulatory_source", source.id,
               after={"origin_url": origin, "issues": issues, "metadata": meta.model_dump(mode="json")})
