@@ -511,6 +511,7 @@ function ChangeSetView({ id, ctx, onChange }: { id: string; ctx: Ctx; onChange: 
         : <>Cakupan: {cs.provisions_total} pasal diperhitungkan — {cs.changes.length} berubah/ditambah/dihapus, {cs.unchanged} tidak berubah</>}</p>
     {legal && <label className="small" style={{ display: "block", marginBottom: 10 }}><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> Tampilkan semua perubahan (bawaan: hanya yang menunggu posisi hukum)</label>}
     {cs.status !== "NO_CHANGE" && <ChangeSummaryPanel id={id} ctx={ctx} />}
+    {cs.status !== "NO_CHANGE" && <AffectedPanel id={id} ctx={ctx} />}
     {cs.status === "CROSS_DOCUMENT" && <AmendmentPreview id={id} ctx={ctx} />}
     {shown.length ? shown.map((c: any) => <ChangeItem key={c.id} c={c} ctx={ctx} onDone={() => { reload(); onChange(); }} />) : <Empty>{legal ? "Tidak ada eskalasi yang menunggu posisi hukum." : cs.status === "CROSS_DOCUMENT" ? `Perubahan lintas dokumen: ${cs.document} mengubah ${cs.amended_document} (v${cs.amended_version}) melalui relasi AMENDS yang telah dikonfirmasi. Periksa pratinjau pasal dengan teks aslinya.` : cs.status === "NO_CHANGE" ? `Tidak ada perubahan (NO_CHANGE): seluruh ${cs.provisions_total} pasal identik. Perbandingan ini tetap tercatat dan langsung ditutup.` : "Tidak ada perubahan."}</Empty>}
   </>;
@@ -528,6 +529,19 @@ function ChangeSummaryPanel({ id, ctx }: { id: string; ctx: Ctx }) {
         {data.points.length ? <ul>{data.points.map((p: any, i: number) => <li key={i}>{p.summary}{p.quotes?.length ? <div className="small muted">Dasar: {p.quotes.map((q: string) => `"${q}"`).join("; ")}</div> : null}</li>)}</ul>
           : <p className="small muted">Instruksi perubahan tidak terbaca. Periksa teks aslinya.</p>}
       </>}
+  </section>;
+}
+
+// Kewajiban & kontrol yang bersitasi ke pasal berubah (daftar tinjau, baca-saja)
+function AffectedPanel({ id, ctx }: { id: string; ctx: Ctx }) {
+  const [data] = useLoad<any>(() => api(`/corpus/changesets/${id}/affected`), [id], ctx.notify);
+  if (!data) return null;
+  return <section className="panel" style={{ marginBottom: 12 }}>
+    <h2>Kewajiban & kontrol terdampak</h2>
+    <p className="small muted">Diperiksa: {data.provisions_checked.join(", ") || "tidak ada pasal lama"}{data.untraced ? ` · ${data.untraced} instruksi tidak terbaca, periksa manual` : ""}</p>
+    {data.obligations.length ? <ul>{data.obligations.map((o: any) => <li key={o.id}><b>{o.provision}</b> · {o.summary} <span className="small muted">({o.state})</span>
+      <div className="small muted">Kontrol: {o.controls.map((c: any) => c.title).join("; ") || "belum ada"}</div></li>)}</ul>
+      : <p className="small muted">Belum ada kewajiban tercatat pada pasal tersebut.</p>}
   </section>;
 }
 

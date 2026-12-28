@@ -261,6 +261,43 @@ def changeset_summary(cs_id: str, db: Session = Depends(get_db), user: AppUser =
                                  "model_id": model_id, "note": note, "points": points + unread})
 
 
+@router.get("/changesets/{cs_id}/affected", response_model=ResponseWrapper[dict])
+def affected_objects(cs_id: str, db: Session = Depends(get_db), _: AppUser = Depends(CHANGE_READ)):
+    """Daftar tinjau: kewajiban dan kontrol yang bersitasi ke pasal yang berubah. Baca-saja, tidak menandai apa pun."""
+    cs = get_or_404(db, ChangeSet, cs_id)
+    # pasal baru belum mungkin punya kewajiban; teks yang sama tidak terdampak
+    items = [i for i in _summary_items(db, cs) if i["action"] not in ("UNCHANGED", "ADDED")]
+    actions = {i["provision"]: i["action"] for i in items if i["provision"]}
+    if cs.is_cross_document:
+        traced = dict(db.execute(select(Provision.id, Provision.number_label)
+                                 .join(ProvisionVersion, ProvisionVersion.provision_id == Provision.id)
+                                 .where(ProvisionVersion.document_version_id == cs.base_version_id,
+                                        Provision.provision_type != "PENJELASAN",
+                                        Provision.number_label.in_(actions))).all())
+    else:  # ikuti pasal versi lama, agar penomoran ulang tetap tertelusur
+        rows = db.execute(select(Provision.id, Provision.number_label, Change.provision_id)
+                          .select_from(Change)
+                          .join(ProvisionVersion, ProvisionVersion.id == Change.base_pv_id)
+                          .join(Provision, Provision.id == ProvisionVersion.provision_id)
+                          .where(Change.change_set_id == cs.id)).all()
+        labels = {p.id: p.number_label for p in db.scalars(select(Provision).where(
+            Provision.id.in_([r[2] for r in rows])))}
+        traced = {pid: label for pid, label, changed in rows}
+        actions = {label: actions.get(labels.get(changed), "MODIFIED") for _, label, changed in rows}
+    obligations = []
+    for ob, pid in db.execute(select(Obligation, ProvisionVersion.provision_id)
+                              .join(ProvisionVersion, ProvisionVersion.id == Obligation.primary_citation_id)
+                              .where(ProvisionVersion.provision_id.in_(list(traced)))).all():
+        controls = db.scalars(select(Control).join(ObligationControlMap, ObligationControlMap.control_id == Control.id)
+                              .where(ObligationControlMap.obligation_id == ob.id)).all()
+        obligations.append({"id": str(ob.id), "provision": traced[pid], "action": actions.get(traced[pid]),
+                            "state": ob.state, "summary": ob.plain_language_summary or ob.original_text[:200],
+                            "controls": [{"id": str(c.id), "title": c.title} for c in controls]})
+    obligations.sort(key=lambda o: (o["provision"], o["summary"]))
+    return ResponseWrapper(data={"provisions_checked": sorted(traced.values()), "obligations": obligations,
+                                 "untraced": sum(1 for i in items if not i["provision"])})
+
+
 def _change(db: Session, cid: str, allowed: set[str]) -> Change:
     c = get_or_404(db, Change, cid)
     if c.review_state not in allowed:
