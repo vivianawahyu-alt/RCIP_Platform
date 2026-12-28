@@ -33,6 +33,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.corpus import catalog, services
+from app.corpus.effectivity import DATE as _DATE, extract_effectivity, to_date as _to_date
 from app.corpus.models import Document, DocumentVersion, RegulatorySource, TaxonomyLabel
 from app.corpus.references import detect_references
 from app.corpus.sources import normalise_url, url_allowed
@@ -60,20 +61,10 @@ _TYPES = [  # (penanda judul di halaman depan, jenis instrumen, penerbit)
     (r"PERATURAN\s+PRESIDEN", "PERPRES", "Pemerintah Republik Indonesia"),
     (r"UNDANG-UNDANG\s+REPUBLIK\s+INDONESIA", "UU", "Pemerintah Republik Indonesia"),
 ]
-_MONTHS = {m: i + 1 for i, m in enumerate(["januari", "februari", "maret", "april", "mei", "juni", "juli",
-                                            "agustus", "september", "oktober", "november", "desember"])}
-_DATE = r"(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})"
 
 
 def _ws(s: str) -> str:
     return re.sub(r"\s+", " ", s or "").strip()
-
-
-def _to_date(d: str, m: str, y: str) -> Optional[date]:
-    try:
-        return date(int(y), _MONTHS[m.lower()], int(d))
-    except (KeyError, ValueError):
-        return None
 
 
 class Metadata(BaseModel):
@@ -85,7 +76,15 @@ class Metadata(BaseModel):
     promulgated_date: Optional[date] = None
     effective_date: Optional[date] = None
     gazette_ref: Optional[str] = None
-    effective_basis: Optional[str] = None  # TEKS (tertulis di Pasal penutup) | ASUMSI (perlu dicek analis)
+    effective_basis: Optional[str] = None  # TEKS (dari Pasal penutup) | NEEDS_REVIEW (ditentukan analis)
+    effective_rule: Optional[str] = None
+    effective_evidence: Optional[str] = None
+    effective_date_proposed: Optional[date] = None  # usulan hitungan "N hari/bulan", bukan tanggal berlaku
+    staged: list[str] = []            # kutipan: berlaku bertahap/ditunda/dikecualikan
+    transitional: list[str] = []      # kutipan: ketentuan peralihan
+    end_date: Optional[date] = None
+    end_evidence: Optional[str] = None
+    revocation_dates: list[dict] = []  # pencabutan bertanggal: {date, evidence}
     method: str = "RULE"  # RULE | LLM
 
 
@@ -105,23 +104,19 @@ def rule_metadata(text: str) -> Metadata:
             f"NOMOR {number}" if re.fullmatch(r"\d+\s+TAHUN\s+\d{4}", number, re.I) else number)
         meta.title_id = catalog.normalise_title(m.group(2)).upper()
     flat = _ws(text)
-    if (d := re.search(r"Ditetapkan\s+di\s+\w+\s+pada\s+tanggal\s+" + _DATE, flat, re.I)):
+    if (d := re.search(r"Ditetapkan\s+di\s+\w+[\s\-–]+pada\s+tanggal\s+" + _DATE, flat, re.I)):
         meta.enacted_date = _to_date(*d.groups())
-    if (d := re.search(r"Diundangkan\s+di\s+\w+\s+pada\s+tanggal\s+" + _DATE, flat, re.I)):
+    if (d := re.search(r"Diundangkan\s+di\s+\w+[\s\-–]+pada\s+tanggal\s+" + _DATE, flat, re.I)):
         meta.promulgated_date = _to_date(*d.groups())
         # nomor lembaran negara tercantum tepat setelah blok "Diundangkan" (bukan rujukan di bagian Mengingat)
         if (g := re.search(r"LEMBARAN\s+NEGARA\s+REPUBLIK\s+INDONESIA\s+TAHUN\s+\d{4}\s+NOMOR\s+\d+",
                            flat[d.end():d.end() + 600], re.I)):
             meta.gazette_ref = g.group(0).upper()
-    # tanggal berlaku menurut Pasal penutup; bila tidak terbaca, dipakai tanggal diundangkan + ditandai ASUMSI
-    if re.search(r"mulai\s+berlaku\s+pada\s+tanggal\s+diundangkan", flat, re.I) and meta.promulgated_date:
-        meta.effective_date, meta.effective_basis = meta.promulgated_date, "TEKS"
-    elif re.search(r"mulai\s+berlaku\s+pada\s+tanggal\s+ditetapkan", flat, re.I) and meta.enacted_date:
-        meta.effective_date, meta.effective_basis = meta.enacted_date, "TEKS"
-    else:
-        meta.effective_date = meta.promulgated_date or meta.enacted_date
-        meta.effective_basis = "ASUMSI" if meta.effective_date else None
-    return meta
+    return _with_effectivity(meta, text)
+
+
+def _with_effectivity(meta: Metadata, text: str) -> Metadata:
+    return meta.model_copy(update=extract_effectivity(text, meta.enacted_date, meta.promulgated_date))
 
 
 # ------------------------------------------------------------------ metadata & label: LLM (opsional)
@@ -161,9 +156,11 @@ def validate(meta: Metadata, text: str) -> list[str]:
     """Daftar masalah. Kosong = lolos. Masalah 'WAJIB:' menggagalkan entri; lainnya hanya peringatan."""
     issues: list[str] = []
     flat = _ws(text).upper()
-    for f in ("canonical_number", "instrument_type", "title_id", "effective_date"):
+    for f in ("canonical_number", "instrument_type", "title_id"):
         if not getattr(meta, f):
             issues.append(f"WAJIB: {f} tidak terbaca")
+    if not meta.effective_date:
+        issues.append(f"WAJIB: effective_date perlu ditetapkan analis (NEEDS_REVIEW: {meta.effective_rule})")
     if meta.canonical_number and re.sub(r"\s", "", meta.canonical_number.upper()) not in re.sub(r"\s", "", flat):
         if not meta.canonical_number.upper().startswith("NOMOR "):
             issues.append("WAJIB: nomor tidak tertulis verbatim di teks (grounding gagal)")
@@ -177,22 +174,28 @@ def validate(meta: Metadata, text: str) -> list[str]:
         v = getattr(meta, f)
         if v and not (date(1945, 1, 1) <= v <= date.today()):
             issues.append(f"WAJIB: {f} di luar rentang wajar")
-    if meta.effective_basis == "ASUMSI":
-        issues.append("PERINGATAN: tanggal berlaku tidak tertulis eksplisit; dipakai tanggal diundangkan/ditetapkan, cek Pasal penutup")
+    if meta.staged:
+        issues.append("PERINGATAN: ada ketentuan berlaku bertahap/ditunda/dikecualikan; periksa kutipannya")
     return issues
 
 
 def merge(rule: Metadata, llm: Optional[LlmOut], text: str) -> Metadata:
-    """Nilai LLM menggantikan pola baku hanya bila lolos grounding (tertulis di teks)."""
+    """Nilai LLM menggantikan pola baku hanya bila lolos grounding (tertulis di teks).
+    Tanggal: LLM hanya mengisi ditetapkan/diundangkan yang kosong; tanggal berlaku selalu dari aturan."""
     if not llm:
         return rule
-    cand = rule.model_copy(update={k: v for k, v in llm.model_dump(exclude={"labels"}).items() if v})
+    skip = {"labels", "enacted_date", "promulgated_date", "effective_date"}
+    cand = rule.model_copy(update={k: v for k, v in llm.model_dump(exclude=skip).items() if v})
     cand.method = "LLM"
     cand.canonical_number = catalog.normalise_number(cand.canonical_number) if cand.canonical_number else None
     cand.title_id = catalog.normalise_title(cand.title_id).upper() if cand.title_id else None
-    if llm.effective_date:
-        cand.effective_basis = "LLM"
-    hard = [i for i in validate(cand, text) if i.startswith("WAJIB")]
+    for field, word in (("enacted_date", "Ditetapkan"), ("promulgated_date", "Diundangkan")):
+        value = getattr(llm, field)
+        if value and not getattr(cand, field) and any(
+                _to_date(*m.groups()) == value for m in re.finditer(word + r"[^.;]{0,80}?" + _DATE, _ws(text), re.I)):
+            setattr(cand, field, value)
+    cand = _with_effectivity(cand, text)
+    hard = [i for i in validate(cand, text) if i.startswith("WAJIB") and "effective_date" not in i]
     return rule if hard else cand
 
 
