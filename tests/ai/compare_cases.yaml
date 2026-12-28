@@ -1,0 +1,32 @@
+# Data acuan AWAL untuk pembacaan instruksi "Pasal I". Meniru pola penulisan POJK, BUKAN kutipan asli,
+# belum divalidasi. Ganti/tambah dengan teks PDF asli.
+- name: ubah satu pasal
+  text: "1. Ketentuan Pasal 3 diubah sehingga berbunyi sebagai berikut:\nPasal 3\nBank wajib melapor."
+  expected: [[MODIFIED, Pasal 3]]
+- name: hapus pasal
+  text: "1. Pasal 6 dihapus."
+  expected: [[DELETED, Pasal 6]]
+- name: hapus dengan awalan Ketentuan
+  text: "1. Ketentuan Pasal 7 dihapus."
+  expected: [[DELETED, Pasal 7]]
+- name: sisip satu pasal
+  text: "1. Di antara Pasal 4 dan Pasal 5 disisipkan 1 (satu) pasal, yakni Pasal 4A sehingga berbunyi sebagai berikut:\nPasal 4A\nLaporan daring."
+  expected: [[ADDED, Pasal 4A]]
+- name: sisip dua pasal
+  text: "1. Di antara Pasal 8 dan Pasal 9 disisipkan 2 (dua) pasal, yakni Pasal 8A dan Pasal 8B sehingga berbunyi sebagai berikut:\nPasal 8A\nSatu.\nPasal 8B\nDua."
+  expected: [[ADDED, Pasal 8A], [ADDED, Pasal 8B]]
+- name: ubah ayat, pasal ditulis lengkap
+  text: "1. Ketentuan ayat (2) Pasal 10 diubah sehingga Pasal 10 berbunyi sebagai berikut:\nPasal 10\n(1) Satu.\n(2) Dua."
+  expected: [[MODIFIED, Pasal 10]]
+- name: nomor halaman di tengah
+  text: "1. Ketentuan Pasal 2 diubah sehingga berbunyi sebagai berikut:\n- 3 -\nPasal 2\nBank wajib mencatat."
+  expected: [[MODIFIED, Pasal 2]]
+- name: beberapa butir
+  text: "1. Ketentuan Pasal 1 diubah sehingga berbunyi sebagai berikut:\nPasal 1\nSatu.\n2. Pasal 2 dihapus."
+  expected: [[MODIFIED, Pasal 1], [DELETED, Pasal 2]]
+- name: instruksi tidak lengkap harus ditandai
+  text: "1. Ketentuan ayat (2) Pasal 3 diubah."
+  expected: [[NEEDS_REVIEW, null]]
+- name: ubah judul bab harus ditandai
+  text: "1. Judul BAB II diubah."
+  expected: [[NEEDS_REVIEW, null]]

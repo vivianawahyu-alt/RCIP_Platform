@@ -33,6 +33,21 @@ _CONTROL = [
 ]
 
 
+# template umum lintas industri; hanya mengisi formulir, pengguna tetap menyunting dan menyimpan sendiri
+TEMPLATES = [dict(zip(("name", "risk_title", "severity", "control_title", "evidence"), row)) for row in [
+    ("Pelaporan", "Laporan terlambat atau tidak disampaikan", "MEDIUM",
+     "Kalender pelaporan dengan reviu sebelum penyampaian", "Laporan dan tanda terima penyampaian"),
+    ("Larangan", "Tindakan yang dilarang tetap dilakukan", "HIGH",
+     "Pemeriksaan pencegahan sebelum transaksi atau keputusan", "Catatan hasil pemeriksaan dan pengecualian"),
+    ("Data pribadi", "Data pribadi diakses atau dibagikan tanpa hak", "HIGH",
+     "Pembatasan akses dan reviu hak akses berkala", "Daftar hak akses dan hasil reviu"),
+    ("Retensi dokumen", "Dokumen wajib hilang atau tidak dapat ditemukan", "LOW",
+     "Penyimpanan dokumen sesuai jadwal retensi", "Daftar arsip dan hasil uji pengambilan"),
+    ("Kebijakan internal", "Kebijakan wajib belum ada atau tidak diperbarui", "MEDIUM",
+     "Kebijakan dan prosedur yang disetujui serta direviu berkala", "Dokumen kebijakan dan persetujuannya"),
+]]
+
+
 def suggest(text: str) -> dict:
     flat = " ".join(text.split())
     # "tidak dilarang" bukan larangan; dibuang sebelum mencari petunjuk

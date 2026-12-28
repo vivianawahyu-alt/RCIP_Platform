@@ -14,6 +14,14 @@ export function Kontrol({ ctx, selected }: { ctx: Ctx; selected?: string }) {
   const [cf, setCf] = useState({ risk_id: "", title: "", owner_id: "" });
   const reload = () => { reloadR(); reloadC(); };
   const [hint, setHint] = useState<any>(null);
+  const [templates] = useLoad<any[]>(() => can(ctx.me.role, "risk_control_write") ? api("/compliance/templates") : Promise.resolve([]), [], ctx.notify);
+  const applyTemplate = (name: string) => {
+    const t = templates?.find(x => x.name === name);
+    if (!t) return;
+    setHint(null);
+    setRf(f => ({ ...f, title: t.risk_title, severity: t.severity }));
+    setCf(f => ({ ...f, title: t.control_title }));
+  };
   const { run, busy } = useAction(ctx.notify, reload);
   const officer = can(ctx.me.role, "risk_control_write");
   // saran hanya mengisi formulir; pengguna tetap memeriksa lalu menekan Tambah
@@ -34,6 +42,7 @@ export function Kontrol({ ctx, selected }: { ctx: Ctx; selected?: string }) {
     {officer && <div className="cols-even">
       <section className="panel"><h2>Tambah risiko</h2><div className="form">
         <label className="field">Kewajiban<select value={rf.obligation_id} onChange={e => setRf({ ...rf, obligation_id: e.target.value })}><option value="">Pilih kewajiban aktif</option>{active.map(o => <option key={o.id} value={o.id}>{o.citation.number_label} · {o.summary?.slice(0, 80)}</option>)}</select></label>
+        <label className="field">Template (opsional)<select value="" onChange={e => applyTemplate(e.target.value)}><option value="">Pakai template…</option>{(templates || []).map(t => <option key={t.name}>{t.name}</option>)}</select></label>
         <div className="form-2"><label className="field">Judul risiko<input value={rf.title} onChange={e => setRf({ ...rf, title: e.target.value })} placeholder="Laporan insiden terlambat" /></label>
           <label className="field">Tingkat<select value={rf.severity} onChange={e => setRf({ ...rf, severity: e.target.value })}><option value="">Pilih tingkat</option>{["CRITICAL", "HIGH", "MEDIUM", "LOW"].map(s => <option key={s}>{s}</option>)}</select></label></div>
         <div><button className="btn sm" disabled={busy || !rf.obligation_id} onClick={askHint}>Isi dari saran</button></div>

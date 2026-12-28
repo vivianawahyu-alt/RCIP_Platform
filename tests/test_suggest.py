@@ -1,6 +1,7 @@
 import uuid
 
 from app.compliance.suggest import suggest
+from scripts.eval_compare import evaluate as evaluate_compare
 from scripts.eval_suggest import evaluate
 from tests.conftest import P, approve_applicability, login
 from tests.test_amendment_preview import _publish
@@ -43,3 +44,13 @@ def test_output_is_always_a_draft():
 
 def test_severity_accuracy_does_not_regress():
     assert evaluate()["accuracy"] >= 0.9
+
+
+def test_templates_are_complete_and_restricted(client):
+    data = client.get(f"{P}/compliance/templates", headers=login(client, "officer")).json()["data"]
+    assert data and all(all(t.values()) and t["severity"] in ("LOW", "MEDIUM", "HIGH") for t in data)
+    assert client.get(f"{P}/compliance/templates", headers=login(client, "auditor")).status_code == 403
+
+
+def test_amendment_reading_does_not_regress():
+    assert evaluate_compare()["accuracy"] >= 0.9
