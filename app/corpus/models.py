@@ -160,6 +160,19 @@ class Change(Base):
     impact = Column(JSONB, nullable=False, default=dict)
 
 
+class CompareResult(Base):
+    """Snapshot rincian hasil compare (butir 6). Hanya ditambah; tidak disunting."""
+    __tablename__ = "compare_result"
+    __table_args__ = S
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    change_set_id = Column(UUID(as_uuid=True), ForeignKey("corpus.change_set.id", ondelete="RESTRICT"), nullable=False)
+    status = Column(String, nullable=False)          # COMPLETE | NEEDS_REVIEW
+    method_version = Column(String, nullable=False)
+    items = Column(JSONB, nullable=False, default=list)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("platform.app_user.id"))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
 class Relationship(Base):
     __tablename__ = "relationship"
     __table_args__ = S

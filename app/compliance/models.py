@@ -87,6 +87,10 @@ class Obligation(Base):
     frequency = Column(String)
     deadline_expression = Column(String)
     required_evidence = Column(String)
+    # butir 14: nama sama dengan skema AI Gateway (ObligationDraft)
+    regulated_entity = Column(String)                                   # pihak yang diatur/bertanggung jawab
+    prohibited_actions = Column(JSONB, nullable=False, default=list)    # larangan
+    condition = Column(Text)                                            # kondisi berlakunya ketentuan
     confidence = Column(Numeric(3, 2))
     derived_from_ai = Column(Boolean, nullable=False, default=True)
     owner_id = Column(U(), ForeignKey("platform.app_user.id"))
