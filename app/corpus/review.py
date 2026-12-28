@@ -15,7 +15,7 @@ from app.compliance.common import get_or_404, iso, now, require_text, sid, user_
 from app.compliance.legal_position import legal_position_view, record_legal_position
 from app.compliance.models import ApplicabilityDecision, Control, Obligation, ObligationControlMap
 from app.corpus.models import (Change, ChangeSet, Document, DocumentVersion, Provision, ProvisionVersion, Relationship,
-                               TaxonomyLabel)
+                               TaxonomyLabel, CompareResult)
 from app.ai.gateway import summarize_changes
 from app.corpus.amendments import parse_amendments, preview_changes, untouched_provisions
 from app.corpus.summary import rule_point
@@ -277,6 +277,63 @@ def changeset_summary(cs_id: str, db: Session = Depends(get_db), user: AppUser =
     audit(db, user.id, "CHANGE_SUMMARY_DRAFTED", "change_set", cs.id, after=result)
     db.commit()
     return ResponseWrapper(data=result)
+
+
+# ---------- butir 6: simpan rincian hasil compare ----------
+COMPARE_METHOD = "rules-v1"  # naikkan bila aturan diff/parser berubah
+
+
+def _result_dto(row: CompareResult, cs: ChangeSet) -> dict:
+    return {"id": str(row.id), "change_set_id": str(cs.id), "base_version_id": str(cs.base_version_id),
+            "new_version_id": str(cs.new_version_id), "status": row.status, "method_version": row.method_version,
+            "items": row.items, "created_at": iso(row.created_at), "created_by": sid(row.created_by)}
+
+
+def _latest_result(db: Session, cs_id):
+    return db.scalar(select(CompareResult).where(CompareResult.change_set_id == cs_id)
+                     .order_by(CompareResult.created_at.desc()).limit(1))
+
+
+@router.post("/changesets/{cs_id}/results", response_model=ResponseWrapper[dict])
+def save_compare_result(cs_id: str, db: Session = Depends(get_db), user: AppUser = Depends(CHANGE_MAKER)):
+    """Menyimpan snapshot hasil compare. Hasil yang sama tidak disimpan dua kali."""
+    cs = get_or_404(db, ChangeSet, cs_id)
+
+    def pv_ids(version_id) -> dict[str, str]:
+        rows = db.execute(select(Provision.number_label, ProvisionVersion.id)
+                          .join(Provision, Provision.id == ProvisionVersion.provision_id)
+                          .where(ProvisionVersion.document_version_id == version_id,
+                                 Provision.provision_type != "PENJELASAN")).all()
+        return {label: str(pv) for label, pv in rows}
+
+    base, new = pv_ids(cs.base_version_id), pv_ids(cs.new_version_id)
+    # lintas dokumen: rincian penuh dari pratinjau; antarversi: dari daftar Change
+    source = _amendment_items(db, cs) if cs.is_cross_document else _summary_items(db, cs)
+    items = [{**i, "base_provision_version_id": base.get(i.get("provision")),
+              "new_provision_version_id": new.get("Pasal I" if cs.is_cross_document else i.get("provision"))}
+             for i in source]
+    status = "NEEDS_REVIEW" if (cs.is_cross_document and not items) or \
+        any(i["action"] == "NEEDS_REVIEW" for i in items) else "COMPLETE"
+    last = _latest_result(db, cs.id)
+    if last and (last.items, last.status, last.method_version) == (items, status, COMPARE_METHOD):
+        return ResponseWrapper(data=_result_dto(last, cs))
+    row = CompareResult(change_set_id=cs.id, status=status, method_version=COMPARE_METHOD, items=items,
+                        created_by=user.id)
+    db.add(row)
+    db.flush()
+    audit(db, user.id, "COMPARE_RESULT_SAVED", "change_set", cs.id,
+          after={"result_id": str(row.id), "status": status, "items": len(items), "method": COMPARE_METHOD})
+    db.commit()
+    return ResponseWrapper(data=_result_dto(row, cs))
+
+
+@router.get("/changesets/{cs_id}/results", response_model=ResponseWrapper[dict])
+def get_compare_result(cs_id: str, db: Session = Depends(get_db), _: AppUser = Depends(CHANGE_READ)):
+    cs = get_or_404(db, ChangeSet, cs_id)
+    row = _latest_result(db, cs.id)
+    if row is None:
+        raise AppError(404, "RESULT_NOT_FOUND", "Hasil compare belum disimpan")
+    return ResponseWrapper(data=_result_dto(row, cs))
 
 
 @router.get("/changesets/{cs_id}/affected", response_model=ResponseWrapper[dict])

@@ -1,5 +1,5 @@
 from datetime import date, timedelta
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 from pydantic import BaseModel
@@ -13,7 +13,7 @@ from app.compliance.models import (Assessment, Control, ControlSelfAssessment, E
                                    ObligationControlMap, OrganisationProfile, Risk)
 from app.corpus.models import Document, DocumentVersion, Provision, ProvisionVersion
 from app.platform.governance import audit, record_approval
-from app.platform.models import AiCallLog, AppUser
+from app.platform.models import AiCallLog, AppUser, AuditEvent
 from app.platform.permissions import allows, ensure_owner, own_only, require
 from app.shared.database import get_db
 from app.shared.errors import AppError
@@ -60,10 +60,18 @@ class ManualObligationIn(BaseModel):
     frequency: Optional[str] = None
     deadline_expression: Optional[str] = None
     required_evidence: Optional[str] = None
+    regulated_entity: Optional[str] = None
+    prohibited_actions: list[str] = []
+    condition: Optional[str] = None
 
 class ValidateIn(BaseModel):
     owner_id: str
     plain_language_summary: Optional[str] = None
+    # None = tidak diubah; "" atau [] = dikosongkan
+    regulated_entity: Optional[str] = None
+    required_actions: Optional[list[str]] = None
+    prohibited_actions: Optional[list[str]] = None
+    condition: Optional[str] = None
     low_confidence_reviewed: bool = False
 
 
@@ -108,6 +116,14 @@ def create_profile(body: ProfileIn, db: Session = Depends(get_db), user: AppUser
 
 
 # ---------- kewajiban ----------
+def _clean_text(value: Optional[str]) -> Optional[str]:
+    return (value or "").strip() or None
+
+
+def _clean_list(values: Optional[list[str]]) -> list[str]:
+    return [v.strip() for v in values or [] if v and v.strip()]
+
+
 @router.post("/obligations/extract", response_model=ResponseWrapper[dict])
 def extract(body: ExtractIn, db: Session = Depends(get_db),
             user: AppUser = Depends(require("obligation", "C"))):  # Analis: C/draft (hanya AI_DRAFT, memang itu keluaran endpoint ini); Pejabat: C
@@ -150,6 +166,8 @@ def extract(body: ExtractIn, db: Session = Depends(get_db),
                         plain_language_summary=o.plain_language_summary, required_actions=o.required_actions,
                         frequency=o.frequency, deadline_expression=o.deadline_expression,
                         required_evidence=o.required_evidence, confidence=o.confidence,
+                        regulated_entity=_clean_text(o.regulated_entity), condition=_clean_text(o.condition),
+                        prohibited_actions=_clean_list(o.prohibited_actions),
                         derived_from_ai=True, state=ObligationState.AI_DRAFT.value,
                         supporting_phrases=o.supporting_phrases, ai_call_id=res.log_id, model_id=res.model_id,
                         low_confidence=o.confidence < floor)
@@ -187,6 +205,8 @@ def create_manual_obligation(body: ManualObligationIn, db: Session = Depends(get
                     frequency=(body.frequency or "").strip() or None,
                     deadline_expression=(body.deadline_expression or "").strip() or None,
                     required_evidence=(body.required_evidence or "").strip() or None,
+                    regulated_entity=_clean_text(body.regulated_entity), condition=_clean_text(body.condition),
+                    prohibited_actions=_clean_list(body.prohibited_actions),
                     derived_from_ai=False, state=ObligationState.IN_VALIDATION.value)
     db.add(ob)
     db.flush()
@@ -216,6 +236,8 @@ def list_obligations(db: Session = Depends(get_db), user: AppUser = Depends(requ
         "low_confidence": o.low_confidence, "reopen_reason": o.reopen_reason,
         "legal_question": o.legal_question, **legal_position_view(db, o.legal_position_id, names),        
         "required_actions": o.required_actions or [], "required_evidence": o.required_evidence,
+        "regulated_entity": o.regulated_entity, "prohibited_actions": o.prohibited_actions or [],
+        "condition": o.condition,
         "ai": _ai_meta(db, o.ai_call_id),
         "citation": {"provision_version_id": str(o.primary_citation_id), "canonical_number": d.canonical_number,
                      "number_label": p.number_label}} for o, p, d in rows])
@@ -277,6 +299,12 @@ def validate(ob_id: str, body: ValidateIn, db: Session = Depends(get_db),
         before["plain_language_summary"] = ob.plain_language_summary
         ob.plain_language_summary = new_summary
         after_extra = {"plain_language_summary": new_summary, "summary_edited_by_human": True}
+    for field, clean in (("regulated_entity", _clean_text), ("condition", _clean_text),
+                         ("required_actions", _clean_list), ("prohibited_actions", _clean_list)):
+        value = getattr(body, field)
+        if value is not None and clean(value) != getattr(ob, field):
+            before[field], after_extra[field] = getattr(ob, field), clean(value)
+            setattr(ob, field, clean(value))
     ob.owner_id, ob.validator_id, ob.state = body.owner_id, user.id, ObligationState.PENDING_APPROVAL.value
     audit(db, user.id, "OBLIGATION_VALIDATED", "obligation", ob.id, before=before, after={"state": ob.state, **after_extra})
     db.commit()
@@ -483,6 +511,70 @@ def suggest_for_obligation(ob_id: str, db: Session = Depends(get_db), _: AppUser
     """Draf saran risiko & kontrol (butir 9-10). Baca-saja: tidak menyimpan apa pun."""
     ob = _get(db, Obligation, ob_id)
     return ResponseWrapper(data=suggest(ob.plain_language_summary or ob.original_text))
+
+
+# ---------- butir 11: keputusan manusia atas saran risiko & kontrol ----------
+class SuggestionDecisionIn(BaseModel):
+    decision: Literal["ACCEPT", "REJECT"]
+    risk_id: Optional[str] = None      # ACCEPT: risiko yang sudah disimpan lewat POST /risks
+    control_id: Optional[str] = None   # opsional: kontrol lewat POST /controls
+    reason: str = ""                   # wajib bila ditolak atau diubah
+
+
+_DECISIONS = ("SUGGESTION_ACCEPTED", "SUGGESTION_MODIFIED", "SUGGESTION_REJECTED")
+
+
+def _decisions(db: Session, obligation_id):
+    return db.scalars(select(AuditEvent).where(
+        AuditEvent.object_type == "obligation", AuditEvent.object_id == obligation_id,
+        AuditEvent.action.in_(_DECISIONS)).order_by(AuditEvent.id)).all()
+
+
+@router.post("/obligations/{ob_id}/suggestion/decision", response_model=ResponseWrapper[dict])
+def decide_suggestion(ob_id: str, body: SuggestionDecisionIn, db: Session = Depends(get_db),
+                      user: AppUser = Depends(require("risk", "C"))):
+    """Mencatat keputusan manusia atas saran. Tidak membuat risiko/kontrol: nilai akhir dibaca dari rekaman
+    yang tersimpan, bukan dari isian klien. Saran dan keputusan masuk jejak audit (append-only)."""
+    ob = _get(db, Obligation, ob_id)
+    proposed = suggest(ob.plain_language_summary or ob.original_text)
+    reason = body.reason.strip()
+    final = None
+    if body.decision == "REJECT":
+        if body.risk_id or body.control_id:
+            raise AppError(422, "UNEXPECTED_REFERENCE", "Penolakan tidak boleh menyertakan risiko/kontrol")
+        outcome = "SUGGESTION_REJECTED"
+    else:
+        if not body.risk_id:
+            raise AppError(422, "RISK_REQUIRED", "Simpan risiko dulu, lalu sertakan risk_id")
+        risk = _get(db, Risk, body.risk_id)
+        if risk.obligation_id != ob.id:
+            raise AppError(422, "RISK_MISMATCH", "Risiko bukan milik kewajiban ini")
+        control = _get(db, Control, body.control_id) if body.control_id else None
+        if control and control.risk_id != risk.id and not db.get(ObligationControlMap, (ob.id, control.id)):
+            raise AppError(422, "CONTROL_MISMATCH", "Kontrol tidak terkait risiko atau kewajiban ini")
+        if any((e.after_state.get("final") or {}).get("risk_id") == str(risk.id) for e in _decisions(db, ob.id)):
+            raise AppError(409, "DECISION_EXISTS", "Keputusan untuk risiko ini sudah dicatat")
+        final = {"risk_id": str(risk.id), "risk_title": risk.title, "severity": risk.severity,
+                 "control_id": str(control.id) if control else None,
+                 "control_title": control.title if control else ""}
+        unchanged = all(final[k] == proposed[k] for k in ("risk_title", "severity", "control_title"))
+        outcome = "SUGGESTION_ACCEPTED" if unchanged else "SUGGESTION_MODIFIED"
+    if outcome != "SUGGESTION_ACCEPTED":
+        reason = require_text(reason, "reason")
+    audit(db, user.id, outcome, "obligation", ob.id, before={"suggestion": proposed},
+          after={"decision": outcome.removeprefix("SUGGESTION_"), "origin": proposed["origin"], "reason": reason or None,
+                 "final": final, "source_provision_version_id": str(ob.primary_citation_id)})
+    db.commit()
+    return ResponseWrapper(data={"obligation_id": str(ob.id), "decision": outcome.removeprefix("SUGGESTION_")})
+
+
+@router.get("/obligations/{ob_id}/suggestion/decisions", response_model=ResponseWrapper[list])
+def suggestion_decisions(ob_id: str, db: Session = Depends(get_db), _: AppUser = Depends(require("risk", "R"))):
+    ob = _get(db, Obligation, ob_id)
+    names = user_names(db)
+    return ResponseWrapper(data=[{**e.after_state, "suggestion": e.before_state["suggestion"],
+                                  "decided_by": names.get(sid(e.actor_id)), "decided_by_id": sid(e.actor_id),
+                                  "decided_at": iso(e.occurred_at)} for e in _decisions(db, ob.id)])
 
 
 @router.post("/risks", response_model=ResponseWrapper[dict])
