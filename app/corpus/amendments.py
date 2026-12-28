@@ -11,7 +11,15 @@ from app.corpus.diff_engine import compare_texts
 _ITEM = re.compile(r"^[ \t]*\d+\.[ \t]+(?=(?:Ketentuan|Di[ \t]?antara|Pasal|BAB|Judul|Penjelasan)\b)", re.M)
 # judul pasal yang berdiri sendiri di satu baris
 _HEAD = re.compile(r"^[ \t]*Pasal[ \t]+(\d+[A-Z]?)[ \t]*$", re.M)
-_DELETE = re.compile(r"^Pasal\s+(\d+[A-Z]?)\s+dihapus\s*[.;]?$", re.I)
+_DELETE = re.compile(r"^(?:Ketentuan\s+)?Pasal\s+(\d+[A-Z]?)\s+dihapus\s*[.;]?$", re.I)
+
+
+# nomor halaman PDF yang berdiri sendiri, mis. "- 5 -"
+_PAGE = re.compile(r"^[ \t]*-[ \t]*\d+[ \t]*-[ \t]*(?:\n|$)", re.M)
+
+
+def _clean(text: str) -> str:
+    return _PAGE.sub("", text).strip()
 
 
 def _op(action: str, number, new_text, instruction: str) -> dict:
@@ -21,6 +29,7 @@ def _op(action: str, number, new_text, instruction: str) -> dict:
 
 def parse_amendments(pasal_one: str) -> list[dict]:
     """Daftar operasi: action = MODIFIED | ADDED | DELETED | NEEDS_REVIEW."""
+    pasal_one = _clean(pasal_one)
     starts = [m.end() for m in _ITEM.finditer(pasal_one)]
     marks = [m.start() for m in _ITEM.finditer(pasal_one)]
     ops = []
@@ -99,7 +108,7 @@ def preview_changes(base: dict[str, str], ops: list[dict]) -> list[dict]:
     out = []
     for op in ops:
         label, action = op["provision"], op["action"]
-        old = base.get(label)
+        old = _clean(base[label]) if label in base else None
         item = {**op, "old_text": old, "diff_html": None, "similarity": None, "ayat": []}
         # pasal yang diubah/dihapus harus ada di induk; pasal sisipan tidak boleh sudah ada
         if (action in ("MODIFIED", "DELETED") and old is None) or (action == "ADDED" and old is not None):
