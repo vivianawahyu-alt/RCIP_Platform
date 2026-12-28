@@ -187,6 +187,65 @@ def parse_and_ground(raw: str, provision_text: str) -> tuple[Optional[Extraction
     return parsed, schema_valid, grounded
 
 
+# ---------------------------------------------------------------------------------------------------
+# Ringkasan perubahan. Selalu draf; keluaran LLM ditolak bila tidak bertumpu pada teks pasal.
+class SummaryPoint(BaseModel):
+    provision: str
+    summary: str = Field(min_length=1)
+    quotes: list[str] = Field(min_length=1)
+
+
+class ChangeSummary(BaseModel):
+    points: list[SummaryPoint]
+
+
+SUMMARY_PROMPT_LIMIT = 40_000  # karakter; lebih dari ini tidak dikirim ke LLM
+
+
+def _summary_grounded(result: ChangeSummary, items: list[dict]) -> bool:
+    """Tiap pasal tepat satu butir, kutipannya ada di teks pasal itu, dan tidak ada angka baru."""
+    by_label = {i["provision"]: i for i in items}
+    if sorted(p.provision for p in result.points) != sorted(by_label):
+        return False
+    for p in result.points:
+        item = by_label[p.provision]
+        texts = [_norm(item.get(k) or "") for k in ("old_text", "new_text")]
+        if not all(_norm(q) and any(_norm(q) in t for t in texts) for q in p.quotes):
+            return False
+        known = set(re.findall(r"\d+", " ".join([p.provision, *texts])))
+        if not set(re.findall(r"\d+", p.summary)) <= known:
+            return False
+    return True
+
+
+def summarize_changes(db: Session, items: list[dict], user_id=None) -> tuple[Optional[list[dict]], str, str]:
+    """Mengembalikan (butir | None, model_id, alasan). None = pakai ringkasan berbasis aturan."""
+    if not settings.OPENAI_API_KEY:
+        return None, "rule-based-v1", "LLM belum diaktifkan"
+    data = [{k: i.get(k) for k in ("provision", "action", "old_text", "new_text")} for i in items]
+    template = (TEMPLATE_DIR / "change_summary_v1.txt").read_text(encoding="utf-8")
+    prompt = template.replace("{changes}", json.dumps(data, ensure_ascii=False))
+    if len(prompt) > SUMMARY_PROMPT_LIMIT:
+        return None, "rule-based-v1", "Perubahan terlalu panjang untuk dikirim ke LLM"
+    try:
+        raw = _openai_call(prompt)
+    except AIUnavailableException as e:
+        logger.warning("AI_UNAVAILABLE (ringkasan): %s", e)
+        return None, "rule-based-v1", "LLM tidak dapat dihubungi"
+    try:
+        parsed = ChangeSummary.model_validate_json(raw)
+    except ValidationError:
+        parsed = None
+    grounded = bool(parsed) and _summary_grounded(parsed, items)
+    db.add(AiCallLog(template_name="change_summary", template_version="v1", model_id=settings.LLM_MODEL_NAME,
+                     prompt_rendered=prompt, raw_response=raw, schema_valid=bool(parsed),
+                     grounding_passed=grounded, user_id=user_id))
+    db.commit()
+    if not grounded:
+        return None, "rule-based-v1", "Jawaban LLM ditolak karena tidak sesuai teks pasal"
+    return [p.model_dump() for p in parsed.points], settings.LLM_MODEL_NAME, ""
+
+
 # Fungsi utama ekstraksi, dipanggil saat Pejabat Kepatuhan klik "Ekstrak kewajiban".
 # Alurnya: call_extractor -> validasi skema -> grounding check -> simpan ke ai_call_log -> hasilnya menjadi kewajiban berstatus AI_DRAFT yang wajib divalidasi manusia.
 def extract_obligations(db: Session, provision_text: str) -> AICallResult:
