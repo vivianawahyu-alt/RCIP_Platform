@@ -3,6 +3,21 @@
 Berlaku lintas industri. Bila tidak ada petunjuk yang jelas, tingkat = UNKNOWN (tidak ditebak).
 """
 import re
+from typing import Literal
+
+from pydantic import BaseModel
+
+
+class Suggestion(BaseModel):
+    """Kontrak keluaran saran; berlaku juga bila kelak diisi LLM."""
+    risk_title: str
+    severity: Literal["LOW", "MEDIUM", "HIGH", "UNKNOWN"]
+    reason: str
+    control_title: str
+    evidence: str
+    origin: Literal["RULES", "AI"]
+    status: Literal["NEEDS_REVIEW", "UNKNOWN"]  # UNKNOWN: tidak ada petunjuk sama sekali
+    validation: Literal["DRAFT"] = "DRAFT"  # saran tidak pernah berstatus disetujui
 
 _SEVERITY = [  # urutan penting: petunjuk terkuat diperiksa lebih dulu
     ("HIGH", r"sanksi|denda|pidana|pencabutan izin|dilarang|pencucian uang|terorisme|modal|likuiditas|data pribadi"),
@@ -20,7 +35,8 @@ _CONTROL = [
 
 def suggest(text: str) -> dict:
     flat = " ".join(text.split())
-    low = flat.lower()
+    # "tidak dilarang" bukan larangan; dibuang sebelum mencari petunjuk
+    low = re.sub(r"\btidak (?:di)?larang\w*", "", flat.lower())
     severity, reason = "UNKNOWN", "Tidak ada petunjuk tingkat risiko pada teks; tentukan secara manual."
     for level, pattern in _SEVERITY:
         if m := re.search(rf"\b(?:{pattern})", low):
@@ -28,5 +44,6 @@ def suggest(text: str) -> dict:
             break
     control, evidence = next(((c, e) for p, c, e in _CONTROL if re.search(rf"\b(?:{p})", low)), ("", ""))
     short = flat if len(flat) <= 90 else flat[:90].rsplit(" ", 1)[0] + "…"
-    return {"risk_title": f"Tidak terpenuhinya: {short}", "severity": severity, "reason": reason,
-            "control_title": control, "evidence": evidence, "origin": "RULES"}
+    status = "UNKNOWN" if severity == "UNKNOWN" and not control else "NEEDS_REVIEW"
+    return Suggestion(risk_title=f"Tidak terpenuhinya: {short}", severity=severity, reason=reason,
+                      control_title=control, evidence=evidence, origin="RULES", status=status).model_dump()

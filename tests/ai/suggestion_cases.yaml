@@ -1,0 +1,14 @@
+# Data acuan AWAL untuk saran risiko. Kalimat dan label dibuat sendiri (bukan kutipan regulasi),
+# belum divalidasi ahli kepatuhan. Ganti/tambah dengan pasal POJK asli.
+- {text: "Bank dilarang menerima hadiah dari debitur.", severity: HIGH}
+- {text: "Bank yang melanggar dikenai sanksi administratif.", severity: HIGH}
+- {text: "Perusahaan wajib menjaga kerahasiaan data pribadi nasabah.", severity: HIGH}
+- {text: "Bank wajib menjaga kecukupan modal minimum.", severity: HIGH}
+- {text: "Penyelenggara wajib menyampaikan laporan bulanan.", severity: MEDIUM}
+- {text: "Bank wajib memantau transaksi nasabah.", severity: MEDIUM}
+- {text: "Perbaikan disampaikan paling lambat 5 hari kerja.", severity: MEDIUM}
+- {text: "Bank wajib menyimpan dokumen selama 5 tahun.", severity: LOW}
+- {text: "Perusahaan wajib menatausahakan risalah rapat.", severity: LOW}
+- {text: "Direksi bertemu secara berkala.", severity: UNKNOWN}
+- {text: "Ketentuan lebih lanjut diatur oleh Otoritas.", severity: UNKNOWN}
+- {text: "Kegiatan tersebut tidak dilarang bagi Bank.", severity: UNKNOWN}

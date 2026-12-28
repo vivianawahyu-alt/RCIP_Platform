@@ -1,6 +1,7 @@
 import uuid
 
 from app.compliance.suggest import suggest
+from scripts.eval_suggest import evaluate
 from tests.conftest import P, approve_applicability, login
 from tests.test_amendment_preview import _publish
 
@@ -32,3 +33,13 @@ def test_endpoint_returns_draft_without_saving(client):
     r = client.get(f"{P}/compliance/obligations/{ob}/suggestion", headers=o)
     assert r.status_code == 200 and r.json()["data"]["severity"] == "MEDIUM", r.text
     assert len(client.get(f"{P}/compliance/risks", headers=o).json()["data"]) == before
+
+
+def test_output_is_always_a_draft():
+    assert suggest("Direksi bertemu.")["status"] == "UNKNOWN"
+    s = suggest("Bank wajib menyimpan arsip.")
+    assert s["status"] == "NEEDS_REVIEW" and s["validation"] == "DRAFT"
+
+
+def test_severity_accuracy_does_not_regress():
+    assert evaluate()["accuracy"] >= 0.9
