@@ -510,8 +510,24 @@ function ChangeSetView({ id, ctx, onChange }: { id: string; ctx: Ctx; onChange: 
       {cs.status === "CROSS_DOCUMENT" ? <>Lintas dokumen (pemicu: relasi AMENDS) · dokumen yang diubah: {cs.amended_document}</>
         : <>Cakupan: {cs.provisions_total} pasal diperhitungkan — {cs.changes.length} berubah/ditambah/dihapus, {cs.unchanged} tidak berubah</>}</p>
     {legal && <label className="small" style={{ display: "block", marginBottom: 10 }}><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> Tampilkan semua perubahan (bawaan: hanya yang menunggu posisi hukum)</label>}
-    {shown.length ? shown.map((c: any) => <ChangeItem key={c.id} c={c} ctx={ctx} onDone={() => { reload(); onChange(); }} />) : <Empty>{legal ? "Tidak ada eskalasi yang menunggu posisi hukum." : cs.status === "CROSS_DOCUMENT" ? `Perubahan lintas dokumen: ${cs.document} mengubah ${cs.amended_document} (v${cs.amended_version}) melalui relasi AMENDS yang telah dikonfirmasi. Tinjau pasal pengubah pada relasi tersebut.` : cs.status === "NO_CHANGE" ? `Tidak ada perubahan (NO_CHANGE): seluruh ${cs.provisions_total} pasal identik. Perbandingan ini tetap tercatat dan langsung ditutup.` : "Tidak ada perubahan."}</Empty>}
+    {cs.status === "CROSS_DOCUMENT" && <AmendmentPreview id={id} ctx={ctx} />}
+    {shown.length ? shown.map((c: any) => <ChangeItem key={c.id} c={c} ctx={ctx} onDone={() => { reload(); onChange(); }} />) : <Empty>{legal ? "Tidak ada eskalasi yang menunggu posisi hukum." : cs.status === "CROSS_DOCUMENT" ? `Perubahan lintas dokumen: ${cs.document} mengubah ${cs.amended_document} (v${cs.amended_version}) melalui relasi AMENDS yang telah dikonfirmasi. Periksa pratinjau pasal dengan teks aslinya.` : cs.status === "NO_CHANGE" ? `Tidak ada perubahan (NO_CHANGE): seluruh ${cs.provisions_total} pasal identik. Perbandingan ini tetap tercatat dan langsung ditutup.` : "Tidak ada perubahan."}</Empty>}
   </>;
+}
+
+// Pratinjau otomatis pasal yang diubah oleh peraturan perubahan (lintas dokumen)
+const AMEND_LABEL: Record<string, string> = { MODIFIED: "Diubah", ADDED: "Disisipkan", DELETED: "Dihapus", UNCHANGED: "Teks sama", NEEDS_REVIEW: "Perlu diperiksa" };
+function AmendmentPreview({ id, ctx }: { id: string; ctx: Ctx }) {
+  const [items] = useLoad<any[]>(() => api(`/corpus/changesets/${id}/amendment-preview`), [id], ctx.notify);
+  if (!items) return <div className="panel">Membandingkan…</div>;
+  if (!items.length) return <div className="notice warn"><span>Instruksi perubahan tidak terbaca. Periksa pasal pengubah secara manual.</span></div>;
+  return <>{items.map((it, i) => <section className="panel" key={i} style={{ marginBottom: 12 }}>
+    <h2>{it.provision || "Instruksi"} · {AMEND_LABEL[it.action]}</h2>
+    <p className="small muted">{it.instruction}</p>
+    {/* diff_html di-escape di server (compare_texts) */}
+    {it.diff_html ? <div className="verbatim" dangerouslySetInnerHTML={{ __html: it.diff_html }} />
+      : <div className="verbatim">{it.action === "DELETED" ? <del>{it.old_text}</del> : it.new_text}</div>}
+  </section>)}</>;
 }
 
 // Label status kartu: indikasi sistem sebelum dinilai, keputusan manusia sesudahnya
