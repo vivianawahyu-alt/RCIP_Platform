@@ -209,3 +209,21 @@ def test_owner_scope_hides_foreign_findings(client, H, db):
     fid = _finding_for(client, H, ob)  # milik 'owner'
     assert fid not in [f["id"] for f in client.get(f"{P}/compliance/findings", headers=h2).json()["data"]]
     assert client.get(f"{P}/compliance/findings/{fid}", headers=h2).status_code == 403
+
+def test_evidence_analysis_is_advice_only(client, H):
+    ob = make_active_obligation(client)
+    ctl = client.post(f"{P}/compliance/controls", headers=H["officer"], json={
+        "title": "Kontrol analisis bukti", "owner_id": uid(client, H["officer"], "owner")}).json()["data"]["id"]
+    client.post(f"{P}/compliance/obligations/{ob}/controls/{ctl}", headers=H["officer"])
+    ev = client.post(f"{P}/compliance/controls/{ctl}/evidence", headers=H["owner"],
+                     files={"file": ("x.txt", b"zzzz qqqq")}).json()["data"]
+    url = f"{P}/compliance/evidence/{ev['id']}/analysis"
+    assert client.get(url, headers=H["owner"]).status_code == 403
+    r = client.get(url, headers=H["officer"])
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    assert data["origin"] == "RULES" and data["items"][0]["status"] == "TIDAK_ADA_INDIKASI"
+    # analisis tidak mengubah status bukti
+    again = client.post(f"{P}/compliance/evidence/{ev['id']}/review", headers=H["officer"],
+                        json={"outcome": "REJECTED", "rationale": "tidak relevan"})
+    assert again.status_code == 200
