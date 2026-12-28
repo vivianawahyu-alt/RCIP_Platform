@@ -16,6 +16,7 @@ from app.compliance.legal_position import legal_position_view, record_legal_posi
 from app.compliance.models import ApplicabilityDecision, Control, Obligation, ObligationControlMap
 from app.corpus.models import (Change, ChangeSet, Document, DocumentVersion, Provision, ProvisionVersion, Relationship,
                                TaxonomyLabel)
+from app.corpus.amendments import parse_amendments, preview_changes
 from app.corpus.proposals import relationship_candidates
 from app.platform.governance import audit, enforce_maker_checker, record_approval
 from app.platform.models import AppUser, Outbox
@@ -195,6 +196,26 @@ def get_changeset(cs_id: str, db: Session = Depends(get_db), _: AppUser = Depend
                                  "base_version": db.get(DocumentVersion, cs.base_version_id).version_number,
                                  "new_version": nv.version_number, "changes": changes,
                                  **_coverage(db, cs, len(changes))})
+
+
+@router.get("/changesets/{cs_id}/amendment-preview", response_model=ResponseWrapper[list])
+def amendment_preview(cs_id: str, db: Session = Depends(get_db), _: AppUser = Depends(CHANGE_READ)):
+    """Diff per pasal untuk perbandingan lintas dokumen: instruksi "Pasal I" vs peraturan induk.
+    Baca-saja: tidak membuat Change; keputusan tetap di tangan peninjau."""
+    cs = get_or_404(db, ChangeSet, cs_id)
+    if not cs.is_cross_document:
+        raise AppError(422, "NOT_CROSS_DOCUMENT", "Pratinjau ini hanya untuk perbandingan lintas dokumen")
+
+    def provisions(version_id) -> dict[str, str]:
+        rows = db.execute(select(Provision.number_label, ProvisionVersion.text)
+                          .join(Provision, Provision.id == ProvisionVersion.provision_id)
+                          .where(ProvisionVersion.document_version_id == version_id,
+                                 Provision.provision_type != "PENJELASAN")).all()
+        return {label: text for label, text in rows}
+
+    amending = provisions(cs.new_version_id)
+    ops = parse_amendments(amending.get("Pasal I", ""))
+    return ResponseWrapper(data=preview_changes(provisions(cs.base_version_id), ops))
 
 
 def _change(db: Session, cid: str, allowed: set[str]) -> Change:
