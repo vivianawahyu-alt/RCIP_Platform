@@ -10,6 +10,7 @@ Alur satu entri daftar pantau (data/autofetch_watchlist.json):
   6. validasi metadata (wajib ada, nomor & judul tertulis verbatim di teks, pola nomor, urutan tanggal)
   7. simpan: dokumen baru (atau versi baru dokumen yang nomornya sama) -> segmentasi pasal -> versi SEGMENTED_DRAFT
   8. klasifikasi label tema/populasi (aturan kata kunci + LLM bila tersedia; nilai wajib dari taksonomi terkendali)
+     - deteksi kandidat rujukan (mengubah/mencabut): hanya dilaporkan, tidak membuat Relationship/ubah status
   9. semua hasil berstatus draf/SUGGESTED: Analis tetap memeriksa & menerbitkan (human-in-the-loop)
 
 Dijalankan oleh:  python -m app.corpus.autofetch      (Railway Cron / Celery beat / manual)
@@ -19,6 +20,7 @@ import json
 import logging
 import re
 import sys
+from dataclasses import asdict
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -31,8 +33,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.corpus import catalog, services
-from app.corpus.references import detect_references
 from app.corpus.models import Document, DocumentVersion, RegulatorySource, TaxonomyLabel
+from app.corpus.references import detect_references
 from app.corpus.sources import normalise_url, url_allowed
 from app.platform.governance import audit
 from app.platform.models import AppUser, AuditEvent
@@ -195,6 +197,15 @@ def merge(rule: Metadata, llm: Optional[LlmOut], text: str) -> Metadata:
 
 
 # ------------------------------------------------------------------ satu entri
+def _references(text: str, meta: Metadata) -> list[dict]:
+    """Kandidat hubungan untuk diperiksa Analis. Kegagalan deteksi tidak menggagalkan pengambilan."""
+    try:
+        return [asdict(c) for c in detect_references(text, meta.canonical_number, meta.instrument_type)]
+    except Exception:  # noqa: BLE001
+        logger.exception("deteksi rujukan gagal")
+        return []
+
+
 def _fetch(url: str) -> bytes:
     with httpx.Client(timeout=60, follow_redirects=True, headers={"User-Agent": "RCIP-capstone/1.0"}) as c:
         r = c.get(url)
@@ -225,16 +236,14 @@ def process_entry(db, entry: dict) -> dict:
     llm = llm_metadata(text, allowed)
     meta = merge(rule_metadata(text), llm, text)
     issues = validate(meta, text)
-    refs = [r.model_dump(mode="json") for r in detect_references(text, meta.canonical_number)]
-
-# pada audit NEEDS_MANUAL: after={..., "references": refs}
-# pada return NEEDS_MANUAL:  {**result, "status": "NEEDS_MANUAL", ..., "references": refs}
-# pada dict `report`:        tambahkan  "references": refs
+    references = _references(text, meta)
     if any(i.startswith("WAJIB") for i in issues):
         audit(db, None, "AUTOFETCH_REJECTED", "regulatory_source", source.id,
-              after={"origin_url": origin, "issues": issues, "metadata": meta.model_dump(mode="json")})
+              after={"origin_url": origin, "issues": issues, "metadata": meta.model_dump(mode="json"),
+                     "references": references})
         db.commit()
-        return {**result, "status": "NEEDS_MANUAL", "issues": issues, "metadata": meta.model_dump(mode="json")}
+        return {**result, "status": "NEEDS_MANUAL", "issues": issues, "metadata": meta.model_dump(mode="json"),
+                "references": references}
 
     doc = catalog.find_same_number(db, meta.canonical_number)
     created = doc is None
@@ -269,7 +278,8 @@ def process_entry(db, entry: dict) -> dict:
                                          source="AI", reason=f"Klasifikasi LLM ({settings.LLM_MODEL_NAME})"))
                     labels += 1
     report = {"metadata": meta.model_dump(mode="json"), "issues": issues, "provisions": n,
-              "method": dv.extraction_method, "ocr_pages": dv.ocr_pages, "labels_suggested": labels, "sha256": digest}
+              "method": dv.extraction_method, "ocr_pages": dv.ocr_pages, "labels_suggested": labels, "sha256": digest,
+              "references": references}
     audit(db, None, "AUTOFETCH_INGESTED", "document_version", dv.id, after={"origin_url": origin, **report})
     db.commit()
     return {**result, "status": "INGESTED", "document": doc.canonical_number, "new_document": created,
