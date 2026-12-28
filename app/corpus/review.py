@@ -783,6 +783,22 @@ def _cross_document_changeset(db: Session, r: Relationship, actor_id) -> Optiona
     return cs
 
 
+def compare_after_publish(db: Session, document_id, actor_id) -> None:
+    """Relasi AMENDS bisa disetujui sebelum salah satu dokumen terbit; buat compare yang tertunda saat terbit.
+    Hanya bila pasangan dokumen itu belum pernah dibandingkan."""
+    rels = db.scalars(select(Relationship).where(
+        Relationship.relation_type == "AMENDS", Relationship.state == "CONFIRMED",
+        (Relationship.source_document_id == document_id) | (Relationship.target_document_id == document_id))).all()
+    for r in rels:
+        def versions(doc_id):
+            return select(DocumentVersion.id).where(DocumentVersion.document_id == doc_id)
+        if not db.scalar(select(ChangeSet.id).where(
+                ChangeSet.is_cross_document.is_(True),
+                ChangeSet.base_version_id.in_(versions(r.target_document_id)),
+                ChangeSet.new_version_id.in_(versions(r.source_document_id))).limit(1)):
+            _cross_document_changeset(db, r, actor_id)
+
+
 def _relationship(db: Session, rid: str, allowed: set[str]) -> Relationship:
     r = get_or_404(db, Relationship, rid)
     if r.state == "REVISION_REQUESTED" and "REVISION_REQUESTED" not in allowed:

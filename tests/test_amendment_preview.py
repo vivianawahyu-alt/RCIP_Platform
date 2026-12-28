@@ -39,3 +39,25 @@ def test_confirmed_amends_gives_per_pasal_preview(client):
     assert "<del>10</del> <ins>5</ins>" in items[0]["diff_html"]
     rest = client.get(f"{P}/corpus/changesets/{cs}/untouched", headers=a).json()["data"]
     assert rest == {"provisions": [], "complete": True}
+
+
+def test_compare_is_created_when_parent_is_published_later(client):
+    a, m = login(client, "analyst"), login(client, "manager")
+    tag = uuid.uuid4().hex
+    number = f"{uuid.uuid4().int % 9_000_000 + 1_000_000}/POJK.03/2026"
+    parent = client.post(f"{P}/corpus/documents", headers=a,
+                         json={"canonical_number": number, "title_id": f"Induk {tag}"}).json()["data"]["id"]
+    child, cite = _publish(client, a, f"Pasal I\n1. Pasal 1 dihapus. {tag}\n\nPasal II\nPeraturan ini berlaku {tag}.")
+    rel = client.post(f"{P}/corpus/relationships", headers=a, json={
+        "source_document_id": child, "target_document_id": parent, "relation_type": "AMENDS",
+        "citing_provision_version_id": cite}).json()["data"]["id"]
+    done = client.post(f"{P}/corpus/relationships/{rel}/confirm", headers=m)
+    assert done.status_code == 200 and not done.json()["data"].get("change_set_id"), done.text
+
+    vid = client.post(f"{P}/corpus/documents/{parent}/versions", headers=a,
+                      files={"file": ("p.txt", f"Pasal 1\nBank wajib melapor {tag}.".encode())},
+                      data={"effective_date": str(date.today()), "origin_url": ORIGIN,
+                            "retrieved_at": RETRIEVED}).json()["data"]["version_id"]
+    assert client.post(f"{P}/corpus/versions/{vid}/publish", headers=a).status_code == 200
+    sets = client.get(f"{P}/corpus/changesets", headers=a).json()["data"]
+    assert any(c["status"] == "CROSS_DOCUMENT" and c["amended_document"] == number for c in sets)
