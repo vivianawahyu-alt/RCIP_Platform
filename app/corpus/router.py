@@ -469,6 +469,9 @@ def publish(version_id: str, db: Session = Depends(get_db),
         audit(db, user.id, "CHANGESET_CREATED", "change_set", cs.id, after={"trigger": "NEW_VERSION_PUBLISHED"})
         if not db.scalar(select(func.count()).select_from(Change).where(Change.change_set_id == cs.id)):
             audit(db, user.id, "CHANGESET_CLOSED_NO_CHANGE", "change_set", cs.id)  # FR-RCI-001 (a)
+    from app.corpus.review import compare_after_publish
+    db.flush()
+    compare_after_publish(db, dv.document_id, user.id)
     db.commit()
     _share(db, dv.document_id)  # status terbit ikut dibagikan ke tim
     return ResponseWrapper(data={"version_id": str(dv.id), "state": dv.state,
