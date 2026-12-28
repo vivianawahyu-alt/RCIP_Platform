@@ -23,8 +23,12 @@ _EXPLAIN_ONLY = re.compile(r"^Ketentuan\s+(?:ayat\s+\(\d+[a-z]?\)\s+)?Pasal\s+(\
 _PAGE = re.compile(r"^[ \t]*-[ \t]*\d+[ \t]*-[ \t]*(?:\n|$)", re.M)
 
 
+# tautan situs JDIH yang tercetak di tiap halaman PDF, satu baris sendiri
+_WATERMARK = re.compile(r"^[ \t]*(?:https?://)?(?:www\.)?jdih\.[a-z.]+\.go\.id/?[ \t]*(?:\n|$)", re.M | re.I)
+
+
 def _clean(text: str) -> str:
-    return _PAGE.sub("", text).strip()
+    return _WATERMARK.sub("", _PAGE.sub("", text)).strip()
 
 
 def _op(action: str, number, new_text, instruction: str) -> dict:
