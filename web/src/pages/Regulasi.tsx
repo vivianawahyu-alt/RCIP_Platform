@@ -507,13 +507,13 @@ function ChangeSetView({ id, ctx, onChange }: { id: string; ctx: Ctx; onChange: 
   const shown = legal && !all ? cs.changes.filter((c: any) => c.review_state === "ESCALATED") : cs.changes;
   return <>
     <p className="small muted" style={{ margin: "0 0 10px" }}><b>{cs.document}</b> · v{cs.base_version} → v{cs.new_version} · {cs.title}<br />
-      {cs.status === "CROSS_DOCUMENT" ? <>Lintas dokumen (pemicu: relasi AMENDS) · dokumen yang diubah: {cs.amended_document}</>
+      {cs.status === "CROSS_DOCUMENT" ? <>Lintas dokumen (pemicu: relasi {cs.trigger_type?.replace("RELATIONSHIP_", "")}) · dokumen dasar: {cs.amended_document}</>
         : <>Cakupan: {cs.provisions_total} pasal diperhitungkan — {cs.changes.length} berubah/ditambah/dihapus, {cs.unchanged} tidak berubah</>}</p>
     {legal && <label className="small" style={{ display: "block", marginBottom: 10 }}><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> Tampilkan semua perubahan (bawaan: hanya yang menunggu posisi hukum)</label>}
     {cs.status !== "NO_CHANGE" && <ChangeSummaryPanel id={id} ctx={ctx} />}
     {cs.status !== "NO_CHANGE" && <AffectedPanel id={id} ctx={ctx} />}
     {cs.status === "CROSS_DOCUMENT" && <AmendmentPreview id={id} ctx={ctx} />}
-    {shown.length ? shown.map((c: any) => <ChangeItem key={c.id} c={c} ctx={ctx} onDone={() => { reload(); onChange(); }} />) : <Empty>{legal ? "Tidak ada eskalasi yang menunggu posisi hukum." : cs.status === "CROSS_DOCUMENT" ? `Perubahan lintas dokumen: ${cs.document} mengubah ${cs.amended_document} (v${cs.amended_version}) melalui relasi AMENDS yang telah dikonfirmasi. Periksa pratinjau pasal dengan teks aslinya.` : cs.status === "NO_CHANGE" ? `Tidak ada perubahan (NO_CHANGE): seluruh ${cs.provisions_total} pasal identik. Perbandingan ini tetap tercatat dan langsung ditutup.` : "Tidak ada perubahan."}</Empty>}
+    {shown.length ? shown.map((c: any) => <ChangeItem key={c.id} c={c} ctx={ctx} onDone={() => { reload(); onChange(); }} />) : <Empty>{legal ? "Tidak ada eskalasi yang menunggu posisi hukum." : cs.status === "CROSS_DOCUMENT" ? `Perbandingan lintas dokumen: ${cs.document} terhadap ${cs.amended_document} (v${cs.amended_version}) melalui relasi ${cs.trigger_type?.replace("RELATIONSHIP_", "")} yang telah dikonfirmasi. Rincian pasal hanya terbaca untuk instruksi perubahan; periksa teks aslinya.` : cs.status === "NO_CHANGE" ? `Tidak ada perubahan (NO_CHANGE): seluruh ${cs.provisions_total} pasal identik. Perbandingan ini tetap tercatat dan langsung ditutup.` : "Tidak ada perubahan."}</Empty>}
   </>;
 }
 
