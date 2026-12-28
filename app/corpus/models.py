@@ -36,7 +36,7 @@ class Document(Base):
     __table_args__ = S
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     source_id = Column(UUID(as_uuid=True), ForeignKey("corpus.regulatory_source.id", ondelete="RESTRICT"), nullable=False)
-    canonical_number = Column(String, unique=True, nullable=False)
+    canonical_number = Column(String, nullable=False)  # unik per jenis instrumen (migrasi 021)
     instrument_type = Column(String, nullable=False)
     issuer = Column(String, nullable=False)
     title_id = Column(String, nullable=False)

@@ -33,7 +33,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import func, select
-from app.corpus.catalog import extract_year, find_same_number, normalise_number
+from app.corpus.catalog import canonical_type, extract_year, find_twin, normalise_number
 from app.corpus.models import (Document, DocumentVersion, Provision, ProvisionVersion, RegulatorySource,
                                TaxonomyLabel)
 from app.platform.governance import audit
@@ -60,6 +60,19 @@ def _slug(canonical_number: str) -> str:
     (mis. "1 /POJK.04/2021" dan "1/POJK.04/2021" tetap beda folder)."""
     base = re.sub(r"[^A-Za-z0-9]+", "_", canonical_number).strip("_")[:60] or "dokumen"
     return f"{base}-{hashlib.sha1(canonical_number.encode()).hexdigest()[:6]}"
+
+
+def _folder(number: str, instrument_type: str | None, doc_id=None) -> Path:
+    """Folder dokumen. Jenis lain dengan nomor yang sama memakai folder berakhiran jenis agar tidak saling menimpa."""
+    base = ROOT / _slug(number)
+    typed = ROOT / _slug(f"{canonical_type(instrument_type)} {number}")
+    if (typed / "dokumen.json").exists():
+        return typed
+    meta = _read(base / "dokumen.json")
+    if (not meta or meta.get("id") == str(doc_id)
+            or canonical_type(meta.get("instrument_type")) == canonical_type(instrument_type)):
+        return base
+    return typed
 
 
 def _ts(value) -> datetime:
@@ -168,7 +181,7 @@ def _version_payload(db, dv: DocumentVersion, folder: Path, prev: dict) -> dict:
 
 def export_document(db, doc: Document) -> int:
     """Tulis satu dokumen (semua versinya, termasuk draf) ke foldernya. Mengembalikan jumlah versi."""
-    folder = ROOT / _slug(doc.canonical_number)
+    folder = _folder(doc.canonical_number, doc.instrument_type, doc.id)
     meta_path = folder / "dokumen.json"
     old = _read(meta_path)
 
@@ -239,9 +252,12 @@ def export_deleted_documents(db) -> None:
             continue  # hanya judul/jenis yang berubah, bukan nomornya
         if not number or TEST_DOC_RE.match(number):
             continue
-        if db.scalar(select(Document.id).where(Document.canonical_number == number)):
+        kind = (before or {}).get("instrument_type")
+        # jejak audit lama tidak mencatat jenis -> cukup nomor, seperti perilaku sebelumnya
+        if any(not kind or canonical_type(t) == canonical_type(kind) for t in db.scalars(
+                select(Document.instrument_type).where(Document.canonical_number == number))):
             continue  # sudah didaftarkan lagi
-        meta_path = ROOT / _slug(number) / "dokumen.json"
+        meta_path = (_folder(number, kind) if kind else ROOT / _slug(number)) / "dokumen.json"
         meta = _read(meta_path)
         if meta and (not meta.get("deleted_at") or _ts(meta["deleted_at"]) < _ts(at)):
             meta["deleted_at"] = _iso(at)
@@ -437,9 +453,11 @@ def _import_deleted_document(db, doc: Document, meta: dict, folder: Path, stats:
 
 def _import_document(db, folder: Path, stats: dict) -> None:
     meta = _read(folder / "dokumen.json")
-    doc = db.scalar(select(Document).where(Document.canonical_number == meta["canonical_number"]))
-    if doc is None:  # nomor lama di folder (mis. "1 /POJK.04/2021") cocok dengan nomor kanonik di sini (migrasi 014)
-        doc = find_same_number(db, meta["canonical_number"])
+    # id sama = dokumen yang sama (jenisnya boleh sudah dikoreksi); selain itu nomor DAN jenis harus sama
+    number = normalise_number(meta["canonical_number"])
+    doc = db.get(Document, meta["id"]) if meta.get("id") else None
+    if doc is None or normalise_number(doc.canonical_number) != number:
+        doc = find_twin(db, number, meta.get("instrument_type"))
 
     if meta.get("deleted_at"):
         if doc is not None:

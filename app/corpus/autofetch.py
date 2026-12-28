@@ -8,7 +8,7 @@ Alur satu entri daftar pantau (data/autofetch_watchlist.json):
   5. identifikasi metadata aturan: nomor, jenis, judul, tanggal ditetapkan/diundangkan, tanggal berlaku
      - pola baku (selalu jalan) + LLM bila OPENAI_API_KEY diisi (hasil LLM dipakai hanya bila lolos validasi)
   6. validasi metadata (wajib ada, nomor & judul tertulis verbatim di teks, pola nomor, urutan tanggal)
-  7. simpan: dokumen baru (atau versi baru dokumen yang nomornya sama) -> segmentasi pasal -> versi SEGMENTED_DRAFT
+  7. simpan: dokumen baru (atau versi baru dokumen yang jenis, nomor, dan tahunnya sama) -> segmentasi pasal -> versi SEGMENTED_DRAFT
   8. klasifikasi label tema/populasi (aturan kata kunci + LLM bila tersedia; nilai wajib dari taksonomi terkendali)
      - deteksi kandidat rujukan (mengubah/mencabut): hanya dilaporkan, tidak membuat Relationship/ubah status
   9. semua hasil berstatus draf/SUGGESTED: Analis tetap memeriksa & menerbitkan (human-in-the-loop)
@@ -92,10 +92,11 @@ def rule_metadata(text: str) -> Metadata:
     """Membaca halaman depan peraturan Indonesia: JENIS ... NOMOR ... TENTANG <judul> DENGAN RAHMAT ..."""
     head = _ws(text[:6000])
     meta = Metadata()
-    for pat, kind, issuer in _TYPES:
-        if re.search(pat, head, re.I):
-            meta.instrument_type, meta.issuer = kind, issuer
-            break
+    # penanda yang muncul paling awal = judul dokumen itu sendiri (UU penetapan Perppu juga menyebut "PERATURAN
+    # PEMERINTAH ..." di judulnya); posisi sama -> urutan _TYPES
+    hits = [(m.start(), i) for i, (pat, _, _) in enumerate(_TYPES) if (m := re.search(pat, head, re.I))]
+    if hits:
+        _, meta.instrument_type, meta.issuer = _TYPES[min(hits)[1]]
     m = re.search(r"NOMOR\s+([0-9A-Z][0-9A-Z ./-]*?)\s+TENTANG\s+(.+?)\s+(?:DENGAN\s+RAHMAT|DEWAN\s+KOMISIONER|Yth\.|Kepada)",
                   head, re.I)
     if m:
@@ -187,6 +188,8 @@ def merge(rule: Metadata, llm: Optional[LlmOut], text: str) -> Metadata:
     skip = {"labels", "enacted_date", "promulgated_date", "effective_date"}
     cand = rule.model_copy(update={k: v for k, v in llm.model_dump(exclude=skip).items() if v})
     cand.method = "LLM"
+    # jenis bagian dari identitas dokumen: pola judul diutamakan, LLM hanya mengisi yang kosong (dibakukan)
+    cand.instrument_type = rule.instrument_type or catalog.canonical_type(cand.instrument_type) or None
     cand.canonical_number = catalog.normalise_number(cand.canonical_number) if cand.canonical_number else None
     cand.title_id = catalog.normalise_title(cand.title_id).upper() if cand.title_id else None
     for field, word in (("enacted_date", "Ditetapkan"), ("promulgated_date", "Diundangkan")):
@@ -248,13 +251,22 @@ def process_entry(db, entry: dict) -> dict:
         return {**result, "status": "NEEDS_MANUAL", "issues": issues, "metadata": meta.model_dump(mode="json"),
                 "references": references}
 
-    doc = catalog.find_same_number(db, meta.canonical_number)
+    year = catalog.extract_year(meta.canonical_number) or (meta.enacted_date.year if meta.enacted_date else None)
+    doc, ambiguous = catalog.match_identity(db, meta.canonical_number, meta.instrument_type, meta.issuer, year)
+    if ambiguous:
+        issues.append("WAJIB: identitas dokumen ambigu, tidak dicocokkan otomatis; analis perlu memeriksa: "
+                      + "; ".join(f"{d.instrument_type} {d.canonical_number} ({d.issuer})" for d in ambiguous))
+        audit(db, None, "AUTOFETCH_REJECTED", "regulatory_source", source.id,
+              after={"origin_url": origin, "issues": issues, "metadata": meta.model_dump(mode="json"),
+                     "references": references, "candidate_document_ids": [str(d.id) for d in ambiguous]})
+        db.commit()
+        return {**result, "status": "NEEDS_MANUAL", "issues": issues, "metadata": meta.model_dump(mode="json"),
+                "references": references}
     created = doc is None
     if created:
         doc = Document(source_id=source.id, canonical_number=meta.canonical_number,
                        instrument_type=meta.instrument_type, issuer=meta.issuer or source.issuer_name,
-                       title_id=meta.title_id, year=catalog.extract_year(meta.canonical_number)
-                       or (meta.enacted_date.year if meta.enacted_date else None),
+                       title_id=meta.title_id, year=year,
                        enacted_date=meta.enacted_date, promulgated_date=meta.promulgated_date,
                        gazette_ref=meta.gazette_ref)
         db.add(doc)

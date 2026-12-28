@@ -63,6 +63,76 @@ def number_key(raw: str | None) -> str:
     return n
 
 
+# ---------------------------------------------------------------- identitas dokumen (jenis + nomor + tahun)
+_TYPE_ALIASES = {
+    "UNDANG-UNDANG": "UU", "UNDANG UNDANG": "UU", "PERATURAN PEMERINTAH": "PP",
+    "PERATURAN PEMERINTAH PENGGANTI UNDANG-UNDANG": "PERPPU", "PERPU": "PERPPU", "PERATURAN PRESIDEN": "PERPRES",
+    "PERATURAN OJK": "POJK", "PERATURAN OTORITAS JASA KEUANGAN": "POJK",
+    "SURAT EDARAN OJK": "SEOJK", "SURAT EDARAN OTORITAS JASA KEUANGAN": "SEOJK",
+    "PERATURAN BANK INDONESIA": "PBI", "PERATURAN ANGGOTA DEWAN GUBERNUR": "PADG",
+}
+_ISSUER_ALIASES = {
+    "ojk": "otoritas jasa keuangan", "bi": "bank indonesia", "pemerintah": "pemerintah republik indonesia",
+    "pemerintah ri": "pemerintah republik indonesia", "presiden ri": "pemerintah republik indonesia",
+    "presiden republik indonesia": "pemerintah republik indonesia",
+}
+_TYPE_PREFIX = re.compile(r"^(?:PERPPU|PERPRES|SEOJK|POJK|PADG|PADK|PDK|PBI|UU|PP)\s+(?=(?:NO\b|NO\.|NOMOR\b|\d))", re.I)
+_PLAIN_NUMBER = re.compile(r"^(?:(?:no\.?|nomor)\s*)?(\d+)(?:\s+tahun\s+|/)(\d{4})$")
+
+
+def canonical_type(raw: str | None) -> str:
+    """Jenis instrumen baku ('Undang-Undang' -> 'UU'); jenis lain hanya dirapikan dan dibuat huruf besar."""
+    t = normalise_title(raw).upper()
+    return _TYPE_ALIASES.get(t, t)
+
+
+def identity_number(raw: str | None) -> str:
+    """Nomor untuk membandingkan identitas: 'PP 10 Tahun 2026', 'No. 010 Tahun 2026' dan '10/2026' setara."""
+    n = number_key(_TYPE_PREFIX.sub("", normalise_number(raw))).lower()
+    m = _PLAIN_NUMBER.match(n)
+    return f"nomor {int(m.group(1))} tahun {m.group(2)}" if m else n
+
+
+def _issuer_key(raw: str | None) -> str:
+    i = normalise_title(raw).lower()
+    return _ISSUER_ALIASES.get(i, i)
+
+
+def _same_number_documents(db: Session, raw: str | None, exclude_id=None) -> list[Document]:
+    key = identity_number(raw)
+    return [d for d in db.scalars(select(Document)) if d.id != exclude_id and identity_number(d.canonical_number) == key]
+
+
+def find_twin(db: Session, raw: str | None, instrument_type: str | None, exclude_id=None):
+    """Untuk menolak pendaftaran ganda: nomor sama DAN jenis sama (atau salah satu jenisnya tidak dikenal)."""
+    kind = canonical_type(instrument_type)
+    for d in _same_number_documents(db, raw, exclude_id):
+        other = canonical_type(d.instrument_type)
+        if other == kind or other not in _PATTERNS or kind not in _PATTERNS:
+            return d
+    return None
+
+
+def match_identity(db: Session, raw: str | None, instrument_type: str | None, issuer: str | None = None,
+                   year: int | None = None) -> tuple[Document | None, list[Document]]:
+    """Pencocokan otomatis: (dokumen, []) bila pasti; (None, []) bila dokumen baru;
+    (None, [kandidat]) bila ambigu sehingga harus diputuskan manusia."""
+    kind = canonical_type(instrument_type)
+    found = _same_number_documents(db, raw)
+    same = [d for d in found if canonical_type(d.instrument_type) == kind]
+    if not same:
+        return None, [d for d in found if canonical_type(d.instrument_type) not in _PATTERNS]
+    if len(same) > 1:
+        return None, same
+    doc = same[0]
+    if issuer and doc.issuer and _issuer_key(issuer) != _issuer_key(doc.issuer):
+        return None, same
+    known_year = extract_year(doc.canonical_number) or doc.year
+    if year and known_year and year != known_year:
+        return None, same
+    return doc, []
+
+
 def find_same_number(db: Session, raw: str | None, exclude_id=None):
     """Dokumen yang nomornya sama setelah dinormalisasi; None bila belum ada."""
     key = number_key(raw)

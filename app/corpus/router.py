@@ -120,7 +120,9 @@ def create_document(body: DocumentCreate, db: Session = Depends(get_db),
         raise AppError(422, "VALIDATION_ERROR", "Nomor regulasi dan judul wajib diisi", {"field": "canonical_number"})
     _check_year(body.year)
     # FR-RKM-008 (c): nomor yang sama setelah dinormalisasi diblokir, dan dokumen yang sudah ada disebutkan
-    twin = catalog.find_same_number(db, number)
+    # tanpa jenis eksplisit, nilai bawaan "POJK" tidak bisa dipercaya -> tetap diblokir berdasarkan nomor saja
+    twin = (catalog.find_twin(db, number, body.instrument_type) if "instrument_type" in body.model_fields_set
+            else catalog.find_same_number(db, number))
     if twin:
         raise AppError(409, "DUPLICATE", f"Nomor regulasi sudah terdaftar: {twin.canonical_number} — {twin.title_id}",
                        {"existing_document_id": str(twin.id), "existing_document": twin.canonical_number,
@@ -378,12 +380,15 @@ def update_document(doc_id: str, body: DocumentUpdate, db: Session = Depends(get
     if "gazette_ref" in sent:
         changes["gazette_ref"] = (body.gazette_ref or "").strip() or None
     new_number = changes.get("canonical_number")
-    if new_number and new_number != doc.canonical_number:
+    renumbered = bool(new_number and new_number != doc.canonical_number)
+    if renumbered:
         frozen = db.scalar(select(func.count()).select_from(DocumentVersion).where(
             DocumentVersion.document_id == doc.id, DocumentVersion.state.in_(("PUBLISHED", "WITHDRAWN"))))
         if frozen:
             raise AppError(409, "NUMBER_FROZEN", "Nomor regulasi tidak dapat diubah karena dokumen pernah terbit")
-        twin = catalog.find_same_number(db, new_number, exclude_id=doc.id)
+    new_type = changes.get("instrument_type", doc.instrument_type)
+    if renumbered or catalog.canonical_type(new_type) != catalog.canonical_type(doc.instrument_type):
+        twin = catalog.find_twin(db, new_number or doc.canonical_number, new_type, exclude_id=doc.id)
         if twin:
             raise AppError(409, "DUPLICATE", f"Nomor regulasi sudah terdaftar: {twin.canonical_number} — {twin.title_id}",
                            {"existing_document_id": str(twin.id), "existing_document": twin.canonical_number,
@@ -826,7 +831,8 @@ def delete_document(doc_id: str, db: Session = Depends(get_db),
         raise AppError(409, "STILL_REFERENCED", "Dokumen masih memiliki relasi terkonfirmasi dengan dokumen lain")
     for v in versions:
         _block_if_referenced(_version_refs(db, v), f"Versi {v.version_number}")
-    snapshot = {"canonical_number": doc.canonical_number, "title_id": doc.title_id, "versions": len(versions)}
+    snapshot = {"canonical_number": doc.canonical_number, "instrument_type": doc.instrument_type,
+                "title_id": doc.title_id, "versions": len(versions)}
     # 3) hapus berurutan: relasi usulan → label → versi draf & pasalnya → identitas pasal → dokumen
     try:
         for r in rels:
