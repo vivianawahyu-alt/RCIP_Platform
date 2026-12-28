@@ -258,7 +258,7 @@ def _summary_items(db: Session, cs: ChangeSet) -> list[dict]:
 
 @router.post("/changesets/{cs_id}/summary", response_model=ResponseWrapper[dict])
 def changeset_summary(cs_id: str, db: Session = Depends(get_db), user: AppUser = Depends(CHANGE_READ)):
-    """Draf ringkasan perubahan. Tidak disimpan sebagai data dan tidak mengubah status apa pun."""
+    """Draf ringkasan perubahan. Tidak mengubah status apa pun; isinya dicatat di jejak audit."""
     cs = get_or_404(db, ChangeSet, cs_id)
     items = _summary_items(db, cs)
     readable = [i for i in items if i["action"] not in ("UNCHANGED", "NEEDS_REVIEW")]
@@ -271,8 +271,12 @@ def changeset_summary(cs_id: str, db: Session = Depends(get_db), user: AppUser =
         points = [rule_point(i) for i in readable]
     # tidak ada butir sama sekali pada lintas dokumen = instruksi tidak terbaca, bukan "tidak ada perubahan"
     needs_review = bool(unread) or (cs.is_cross_document and not items)
-    return ResponseWrapper(data={"status": "NEEDS_REVIEW" if needs_review else "DRAFT", "origin": origin,
-                                 "model_id": model_id, "note": note, "points": points + unread})
+    result = {"status": "NEEDS_REVIEW" if needs_review else "DRAFT", "origin": origin,
+              "model_id": model_id, "note": note, "points": points + unread}
+    # jejak: siapa membuat draf, dari sumber apa, dan bunyinya saat itu
+    audit(db, user.id, "CHANGE_SUMMARY_DRAFTED", "change_set", cs.id, after=result)
+    db.commit()
+    return ResponseWrapper(data=result)
 
 
 @router.get("/changesets/{cs_id}/affected", response_model=ResponseWrapper[dict])
