@@ -126,7 +126,7 @@ class ChangeSet(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     base_version_id = Column(UUID(as_uuid=True), ForeignKey("corpus.document_version.id", ondelete="RESTRICT"), nullable=False)
     new_version_id = Column(UUID(as_uuid=True), ForeignKey("corpus.document_version.id", ondelete="RESTRICT"), nullable=False)
-    # FR-RCI-001: pemicu (MANUAL | NEW_VERSION_PUBLISHED | RELATIONSHIP_AMENDS) dan penanda lintas dokumen
+    # FR-RCI-001: pemicu (MANUAL | NEW_VERSION_PUBLISHED | RELATIONSHIP_<jenis relasi>) dan penanda lintas dokumen
     trigger_type = Column(String, nullable=False, default="MANUAL")
     is_cross_document = Column(Boolean, nullable=False, default=False)
     created_by = Column(UUID(as_uuid=True), ForeignKey("platform.app_user.id"))

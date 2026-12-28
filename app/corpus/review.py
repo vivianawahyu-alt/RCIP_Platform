@@ -21,7 +21,7 @@ from app.corpus.amendments import parse_amendments, preview_changes, untouched_p
 from app.corpus.summary import rule_point
 from app.corpus.proposals import relationship_candidates
 from app.platform.governance import audit, enforce_maker_checker, record_approval
-from app.platform.models import AppUser, Outbox
+from app.platform.models import AppUser, AuditEvent, Outbox
 from app.platform.permissions import require
 from app.shared.database import get_db
 from app.shared.errors import AppError
@@ -532,6 +532,8 @@ ACTIVE_REL = ("PROPOSED", "REVISION_REQUESTED", "CONFIRMED")
 # Relasi yang masih boleh disunting/dihapus Analis (sebelumnya nama ini dipakai tetapi belum didefinisikan → error 500)
 REL_EDITABLE = {"PROPOSED", "REVISION_REQUESTED"}
 STATUS_CHANGING = {"AMENDS", "REVOKES", "PARTIALLY_REVOKES", "SUPERSEDES"}
+# relasi terkonfirmasi yang memicu compare lintas dokumen (REFERS_TO dan IMPLEMENTS tidak)
+COMPARE_TYPES = STATUS_CHANGING
 
 
 # FR-RKM-009 krit. 2: relasi invers dibentuk otomatis (diturunkan saat dibaca, sehingga selalu konsisten)
@@ -804,7 +806,7 @@ def confirm_relationship(
         )
 
     audit(db, user.id, "RELATIONSHIP_CONFIRMED", "relationship", r.id)
-    cross = _cross_document_changeset(db, r, user.id) if r.relation_type == "AMENDS" else None
+    cross = _cross_document_changeset(db, r, user.id) if r.relation_type in COMPARE_TYPES else None
     db.commit()
 
 
@@ -823,37 +825,42 @@ def _latest_published(db: Session, document_id):
 
 
 def _cross_document_changeset(db: Session, r: Relationship, actor_id) -> Optional[ChangeSet]:
-    """FR-RCI-001 (b) & krit. 3: AMENDS terkonfirmasi antar dua dokumen → ChangeSet CROSS_DOCUMENT
-    (versi dasar = dokumen yang diubah, pembanding = dokumen pengubah). Isinya ditinjau lewat pasal pengubah,
-    bukan diff seluruh dokumen."""
+    """Pasangan compare dari relasi terkonfirmasi (FR-RCI-001 b): dasar = versi terbit terbaru dokumen target,
+    pembanding = versi terbit terbaru dokumen sumber. Satu pasangan versi hanya punya satu ChangeSet lintas
+    dokumen; tiap relasi pemicunya tercatat di jejak audit."""
     base, new = _latest_published(db, r.target_document_id), _latest_published(db, r.source_document_id)
     if base is None or new is None:
-        return None
-    if db.scalar(select(ChangeSet).where(ChangeSet.base_version_id == base.id, ChangeSet.new_version_id == new.id)):
-        return None
-    cs = ChangeSet(base_version_id=base.id, new_version_id=new.id, trigger_type="RELATIONSHIP_AMENDS",
-                   is_cross_document=True, created_by=actor_id)
-    db.add(cs)
-    db.flush()
-    audit(db, actor_id, "CHANGESET_CREATED", "change_set", cs.id,
-          after={"trigger": "RELATIONSHIP_AMENDS", "cross_document": True, "relationship_id": str(r.id)})
+        return None  # ditunda: compare_after_publish membuatnya saat versi terbit tersedia
+    # dua permintaan bersamaan untuk pasangan yang sama diantrekan sampai transaksi selesai
+    db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"compare:{base.id}:{new.id}"))))
+    trigger = f"RELATIONSHIP_{r.relation_type}"
+    link = {"trigger": trigger, "cross_document": True, "relationship_id": str(r.id)}
+    cs = db.scalar(select(ChangeSet).where(ChangeSet.base_version_id == base.id,
+                                           ChangeSet.new_version_id == new.id).limit(1))
+    if cs is None:
+        cs = ChangeSet(base_version_id=base.id, new_version_id=new.id, trigger_type=trigger,
+                       is_cross_document=True, created_by=actor_id)
+        db.add(cs)
+        db.flush()
+        audit(db, actor_id, "CHANGESET_CREATED", "change_set", cs.id, after=link)
+    elif not db.scalar(select(AuditEvent.id).where(
+            AuditEvent.object_type == "change_set", AuditEvent.object_id == cs.id,
+            AuditEvent.after_state["relationship_id"].astext == str(r.id)).limit(1)):
+        audit(db, actor_id, "CHANGESET_LINKED", "change_set", cs.id, after=link)
+        if r.relation_type == "AMENDS":  # label pasangan mengikuti relasi yang memuat perubahan isi
+            cs.trigger_type = trigger
     return cs
 
 
 def compare_after_publish(db: Session, document_id, actor_id) -> None:
-    """Relasi AMENDS bisa disetujui sebelum salah satu dokumen terbit; buat compare yang tertunda saat terbit.
-    Hanya bila pasangan dokumen itu belum pernah dibandingkan."""
+    """Dipanggil setiap versi terbit: evaluasi pasangan versi terbaru dari semua relasi terkonfirmasi dokumen ini
+    (compare yang tertunda, maupun versi baru pada salah satu pihak). Idempoten."""
     rels = db.scalars(select(Relationship).where(
-        Relationship.relation_type == "AMENDS", Relationship.state == "CONFIRMED",
-        (Relationship.source_document_id == document_id) | (Relationship.target_document_id == document_id))).all()
+        Relationship.relation_type.in_(COMPARE_TYPES), Relationship.state == "CONFIRMED",
+        (Relationship.source_document_id == document_id) | (Relationship.target_document_id == document_id))
+        .order_by(Relationship.created_at)).all()
     for r in rels:
-        def versions(doc_id):
-            return select(DocumentVersion.id).where(DocumentVersion.document_id == doc_id)
-        if not db.scalar(select(ChangeSet.id).where(
-                ChangeSet.is_cross_document.is_(True),
-                ChangeSet.base_version_id.in_(versions(r.target_document_id)),
-                ChangeSet.new_version_id.in_(versions(r.source_document_id))).limit(1)):
-            _cross_document_changeset(db, r, actor_id)
+        _cross_document_changeset(db, r, actor_id)
 
 
 def _relationship(db: Session, rid: str, allowed: set[str]) -> Relationship:
