@@ -510,9 +510,25 @@ function ChangeSetView({ id, ctx, onChange }: { id: string; ctx: Ctx; onChange: 
       {cs.status === "CROSS_DOCUMENT" ? <>Lintas dokumen (pemicu: relasi AMENDS) · dokumen yang diubah: {cs.amended_document}</>
         : <>Cakupan: {cs.provisions_total} pasal diperhitungkan — {cs.changes.length} berubah/ditambah/dihapus, {cs.unchanged} tidak berubah</>}</p>
     {legal && <label className="small" style={{ display: "block", marginBottom: 10 }}><input type="checkbox" checked={all} onChange={e => setAll(e.target.checked)} /> Tampilkan semua perubahan (bawaan: hanya yang menunggu posisi hukum)</label>}
+    {cs.status !== "NO_CHANGE" && <ChangeSummaryPanel id={id} ctx={ctx} />}
     {cs.status === "CROSS_DOCUMENT" && <AmendmentPreview id={id} ctx={ctx} />}
     {shown.length ? shown.map((c: any) => <ChangeItem key={c.id} c={c} ctx={ctx} onDone={() => { reload(); onChange(); }} />) : <Empty>{legal ? "Tidak ada eskalasi yang menunggu posisi hukum." : cs.status === "CROSS_DOCUMENT" ? `Perubahan lintas dokumen: ${cs.document} mengubah ${cs.amended_document} (v${cs.amended_version}) melalui relasi AMENDS yang telah dikonfirmasi. Periksa pratinjau pasal dengan teks aslinya.` : cs.status === "NO_CHANGE" ? `Tidak ada perubahan (NO_CHANGE): seluruh ${cs.provisions_total} pasal identik. Perbandingan ini tetap tercatat dan langsung ditutup.` : "Tidak ada perubahan."}</Empty>}
   </>;
+}
+
+// Draf ringkasan perubahan; dibuat saat diminta (bisa memanggil LLM)
+function ChangeSummaryPanel({ id, ctx }: { id: string; ctx: Ctx }) {
+  const [data, setData] = useState<any>(null);
+  const { run, busy } = useAction(ctx.notify, () => {});
+  return <section className="panel" style={{ marginBottom: 12 }}>
+    <h2>Ringkasan perubahan</h2>
+    {!data ? <button className="btn sm" disabled={busy} onClick={() => run(async () => setData(await api<any>(`/corpus/changesets/${id}/summary`, { method: "POST" })), "Draf ringkasan dibuat.")}>Buat ringkasan</button>
+      : <>
+        <p className="small muted">{data.origin === "LLM" ? `Disusun AI (${data.model_id})` : "Disusun aturan otomatis, tanpa AI"} · Draf, {data.status === "NEEDS_REVIEW" ? "ada bagian yang perlu diperiksa" : "belum divalidasi"}{data.note ? ` · ${data.note}` : ""}</p>
+        {data.points.length ? <ul>{data.points.map((p: any, i: number) => <li key={i}>{p.summary}{p.quotes?.length ? <div className="small muted">Dasar: {p.quotes.map((q: string) => `"${q}"`).join("; ")}</div> : null}</li>)}</ul>
+          : <p className="small muted">Instruksi perubahan tidak terbaca. Periksa teks aslinya.</p>}
+      </>}
+  </section>;
 }
 
 // Pratinjau otomatis pasal yang diubah oleh peraturan perubahan (lintas dokumen)

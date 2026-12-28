@@ -16,7 +16,9 @@ from app.compliance.legal_position import legal_position_view, record_legal_posi
 from app.compliance.models import ApplicabilityDecision, Control, Obligation, ObligationControlMap
 from app.corpus.models import (Change, ChangeSet, Document, DocumentVersion, Provision, ProvisionVersion, Relationship,
                                TaxonomyLabel)
+from app.ai.gateway import summarize_changes
 from app.corpus.amendments import parse_amendments, preview_changes
+from app.corpus.summary import rule_point
 from app.corpus.proposals import relationship_candidates
 from app.platform.governance import audit, enforce_maker_checker, record_approval
 from app.platform.models import AppUser, Outbox
@@ -205,7 +207,10 @@ def amendment_preview(cs_id: str, db: Session = Depends(get_db), _: AppUser = De
     cs = get_or_404(db, ChangeSet, cs_id)
     if not cs.is_cross_document:
         raise AppError(422, "NOT_CROSS_DOCUMENT", "Pratinjau ini hanya untuk perbandingan lintas dokumen")
+    return ResponseWrapper(data=_amendment_items(db, cs))
 
+
+def _amendment_items(db: Session, cs: ChangeSet) -> list[dict]:
     def provisions(version_id) -> dict[str, str]:
         rows = db.execute(select(Provision.number_label, ProvisionVersion.text)
                           .join(Provision, Provision.id == ProvisionVersion.provision_id)
@@ -215,7 +220,45 @@ def amendment_preview(cs_id: str, db: Session = Depends(get_db), _: AppUser = De
 
     amending = provisions(cs.new_version_id)
     ops = parse_amendments(amending.get("Pasal I", ""))
-    return ResponseWrapper(data=preview_changes(provisions(cs.base_version_id), ops))
+    return preview_changes(provisions(cs.base_version_id), ops)
+
+
+def _summary_items(db: Session, cs: ChangeSet) -> list[dict]:
+    """Bahan ringkasan: hasil pratinjau (lintas dokumen) atau daftar Change (antarversi)."""
+    if cs.is_cross_document:
+        return [{k: i.get(k) for k in ("provision", "action", "old_text", "new_text")}
+                for i in _amendment_items(db, cs)]
+    rows = db.execute(select(Change, Provision.number_label).join(Provision, Provision.id == Change.provision_id)
+                      .where(Change.change_set_id == cs.id)).all()
+    items = []
+    for c, label in sorted(rows, key=lambda r: r[1]):
+        old = db.get(ProvisionVersion, c.base_pv_id).text if c.base_pv_id else None
+        new = db.get(ProvisionVersion, c.new_pv_id).text if c.new_pv_id else None
+        if c.change_type == "PROVISION_RENUMBERED":
+            action = "RENUMBERED"
+        else:
+            action = "MODIFIED" if old and new else "ADDED" if new else "DELETED"
+        items.append({"provision": label, "action": action, "old_text": old, "new_text": new})
+    return items
+
+
+@router.post("/changesets/{cs_id}/summary", response_model=ResponseWrapper[dict])
+def changeset_summary(cs_id: str, db: Session = Depends(get_db), user: AppUser = Depends(CHANGE_READ)):
+    """Draf ringkasan perubahan. Tidak disimpan sebagai data dan tidak mengubah status apa pun."""
+    cs = get_or_404(db, ChangeSet, cs_id)
+    items = _summary_items(db, cs)
+    readable = [i for i in items if i["action"] not in ("UNCHANGED", "NEEDS_REVIEW")]
+    unread = [rule_point(i) for i in items if i["action"] == "NEEDS_REVIEW"]
+    points, model_id, note = None, "rule-based-v1", ""
+    if readable:
+        points, model_id, note = summarize_changes(db, readable, user.id)
+    origin = "LLM" if points else "RULES"
+    if points is None:
+        points = [rule_point(i) for i in readable]
+    # tidak ada butir sama sekali pada lintas dokumen = instruksi tidak terbaca, bukan "tidak ada perubahan"
+    needs_review = bool(unread) or (cs.is_cross_document and not items)
+    return ResponseWrapper(data={"status": "NEEDS_REVIEW" if needs_review else "DRAFT", "origin": origin,
+                                 "model_id": model_id, "note": note, "points": points + unread})
 
 
 def _change(db: Session, cid: str, allowed: set[str]) -> Change:
