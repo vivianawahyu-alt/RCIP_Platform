@@ -8,10 +8,15 @@ import re
 from app.corpus.diff_engine import compare_texts
 
 # awal butir: "1. Ketentuan ...", "2. Di antara ...", "3. Pasal 6 dihapus."
-_ITEM = re.compile(r"^[ \t]*\d+\.[ \t]+(?=(?:Ketentuan|Di[ \t]?antara|Pasal|BAB|Judul|Penjelasan)\b)", re.M)
+# \s+ : pada teks hasil ekstraksi PDF, nomor butir bisa berdiri di baris sendiri
+_ITEM = re.compile(r"^[ \t]*\d+\.\s+(?=(?:Ketentuan|Di[ \t]?antara|Pasal|BAB|Judul|Penjelasan)\b)", re.M)
 # judul pasal yang berdiri sendiri di satu baris
 _HEAD = re.compile(r"^[ \t]*Pasal[ \t]+(\d+[A-Z]?)[ \t]*$", re.M)
 _DELETE = re.compile(r"^(?:Ketentuan\s+)?Pasal\s+(\d+[A-Z]?)\s+dihapus\s*[.;]?$", re.I)
+
+
+# hanya penjelasan yang berubah; bunyi pasalnya tetap
+_EXPLAIN_ONLY = re.compile(r"^Ketentuan\s+(?:ayat\s+\(\d+[a-z]?\)\s+)?Pasal\s+(\d+[A-Z]?)\s+tetap\s+(?:dan|tetapi|namun)\s+Penjelasan\b", re.I)
 
 
 # nomor halaman PDF yang berdiri sendiri, mis. "- 5 -"
@@ -38,6 +43,9 @@ def parse_amendments(pasal_one: str) -> list[dict]:
         flat = " ".join(item.split())
         if m := _DELETE.match(flat):
             ops.append(_op("DELETED", m.group(1), None, flat))
+            continue
+        if m := _EXPLAIN_ONLY.match(flat):
+            ops.append(_op("UNCHANGED", m.group(1), None, flat))
             continue
         heads = list(_HEAD.finditer(item))
         if not heads or not re.search(r"\bberbunyi\b", item[:heads[0].start()], re.I):
@@ -161,6 +169,8 @@ def preview_changes(base: dict[str, str], ops: list[dict]) -> list[dict]:
         # pasal yang diubah/dihapus harus ada di induk; pasal sisipan tidak boleh sudah ada
         if (action in ("MODIFIED", "DELETED") and old is None) or (action == "ADDED" and old is not None):
             item["action"] = "NEEDS_REVIEW"
+        elif action == "UNCHANGED":
+            item["new_text"] = old
         elif action == "MODIFIED":
             result = compare_texts(old, op["new_text"])
             item.update(diff_html=result["diff_html"], similarity=result["similarity"],

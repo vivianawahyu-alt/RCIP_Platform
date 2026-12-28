@@ -30,3 +30,10 @@
 - name: ubah judul bab harus ditandai
   text: "1. Judul BAB II diubah."
   expected: [[NEEDS_REVIEW, null]]
+# pola dari Pasal I POJK 20/2024 (sumber: pasal.id, pihak ketiga; kalimat diringkas)
+- name: nomor butir terpisah baris
+  text: "1.\nKetentuan Pasal 4 dihapus.\n2.\nKetentuan Pasal 6 diubah sehingga berbunyi sebagai berikut:\nPasal 6\nBank wajib melapor."
+  expected: [[DELETED, Pasal 4], [MODIFIED, Pasal 6]]
+- name: hanya penjelasan yang berubah
+  text: "1. Ketentuan ayat (3) Pasal 5 tetap dan Penjelasan ayat (3) Pasal 5 diubah sebagaimana tercantum dalam penjelasan pasal demi pasal."
+  expected: [[UNCHANGED, Pasal 5]]
