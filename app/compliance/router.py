@@ -8,6 +8,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.ai import gateway
+from app.compliance.suggest import TEMPLATES, suggest
 from app.compliance.models import (Assessment, Control, ControlSelfAssessment, Evidence, Finding, Obligation,
                                    ObligationControlMap, OrganisationProfile, Risk)
 from app.corpus.models import Document, DocumentVersion, Provision, ProvisionVersion
@@ -469,6 +470,19 @@ def control_detail(control_id: str, db: Session = Depends(get_db), user: AppUser
                                            .order_by(ControlSelfAssessment.submitted_at.desc()).limit(5))
                                 ] if allows(user, "self_assessment", "R") else []
     return ResponseWrapper(data=data)
+
+
+@router.get("/templates", response_model=ResponseWrapper[list])
+def risk_templates(_: AppUser = Depends(require("risk", "C"))):
+    """Template standar risiko & kontrol (butir 16)."""
+    return ResponseWrapper(data=TEMPLATES)
+
+
+@router.get("/obligations/{ob_id}/suggestion", response_model=ResponseWrapper[dict])
+def suggest_for_obligation(ob_id: str, db: Session = Depends(get_db), _: AppUser = Depends(require("risk", "C"))):
+    """Draf saran risiko & kontrol (butir 9-10). Baca-saja: tidak menyimpan apa pun."""
+    ob = _get(db, Obligation, ob_id)
+    return ResponseWrapper(data=suggest(ob.plain_language_summary or ob.original_text))
 
 
 @router.post("/risks", response_model=ResponseWrapper[dict])

@@ -80,3 +80,17 @@ def test_summary_falls_back_when_llm_is_down(client, monkeypatch):
 
     monkeypatch.setattr(gateway, "_openai_call", down)
     assert _summary(client, a, cs)["origin"] == "RULES"
+
+
+def test_summary_draft_is_audited(client, db):
+    from sqlalchemy import text
+
+    from tests.test_amendment_preview import test_confirmed_amends_gives_per_pasal_preview as make_changeset
+    make_changeset(client)
+    a = login(client, "analyst")
+    cs = client.get(f"{P}/corpus/changesets", headers=a).json()["data"]
+    cs_id = next(c["id"] for c in cs if c["status"] == "CROSS_DOCUMENT")
+    assert client.post(f"{P}/corpus/changesets/{cs_id}/summary", headers=a).status_code == 200
+    n = db.execute(text("select count(*) from platform.audit_event where action='CHANGE_SUMMARY_DRAFTED' "
+                        "and object_id::text=:i"), {"i": cs_id}).scalar()
+    assert n >= 1

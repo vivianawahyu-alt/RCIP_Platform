@@ -557,7 +557,29 @@ function AmendmentPreview({ id, ctx }: { id: string; ctx: Ctx }) {
     {/* diff_html di-escape di server (compare_texts) */}
     {it.diff_html ? <div className="verbatim" dangerouslySetInnerHTML={{ __html: it.diff_html }} />
       : <div className="verbatim">{it.action === "DELETED" ? <del>{it.old_text}</del> : it.new_text}</div>}
-  </section>)}</>;
+    {it.ayat?.length > 0 && <ul>{it.ayat.map((v: any) => <li key={v.ayat}><b>Ayat ({v.ayat})</b> · {v.action === "UNCHANGED" ? "Tetap" : v.action === "ADDED" ? "Ditambah" : AMEND_LABEL[v.action]}
+      {v.diff_html ? <div className="verbatim" dangerouslySetInnerHTML={{ __html: v.diff_html }} />
+        : v.action !== "UNCHANGED" && <div className="verbatim">{v.action === "DELETED" ? <del>{v.old_text}</del> : v.new_text}</div>}
+      <HurufList items={v.huruf} /></li>)}</ul>}
+    <HurufList items={it.huruf} />
+  </section>)}<UntouchedList id={id} ctx={ctx} /></>;
+}
+
+function HurufList({ items }: { items?: any[] }) {
+  if (!items?.length) return null;
+  return <ul>{items.map((h: any) => <li key={h.huruf}><b>{h.huruf ? `Huruf ${h.huruf}` : "Pengantar"}</b> · {h.action === "UNCHANGED" ? "Tetap" : h.action === "ADDED" ? "Ditambah" : AMEND_LABEL[h.action]}
+    {h.diff_html ? <div className="verbatim" dangerouslySetInnerHTML={{ __html: h.diff_html }} />
+      : h.action !== "UNCHANGED" && <div className="verbatim">{h.action === "DELETED" ? <del>{h.old_text}</del> : h.new_text}</div>}</li>)}</ul>;
+}
+
+function UntouchedList({ id, ctx }: { id: string; ctx: Ctx }) {
+  const [data] = useLoad<any>(() => api(`/corpus/changesets/${id}/untouched`), [id], ctx.notify);
+  if (!data?.provisions.length) return null;
+  return <section className="panel" style={{ marginBottom: 12 }}>
+    <h2>{data.complete ? "Pasal tetap" : "Pasal yang tidak disebut"} · {data.provisions.length}</h2>
+    {!data.complete && <p className="small muted">Ada instruksi yang belum terbaca pasti, jadi pasal di bawah belum tentu tetap.</p>}
+    <p>{data.provisions.join(", ")}</p>
+  </section>;
 }
 
 // Label status kartu: indikasi sistem sebelum dinilai, keputusan manusia sesudahnya
@@ -744,7 +766,7 @@ function DocGovernance({ doc, docs, ctx, onChange }: { doc: Doc; docs: Doc[]; ct
         <label className="field">Dokumen target<select value={rf.target_document_id} onChange={e => setRf({ ...rf, target_document_id: e.target.value })}><option value="">Pilih</option>{docs.filter(d => d.id !== doc.id).map(d => <option key={d.id} value={d.id}>{d.canonical_number}</option>)}</select></label></div>
       <label className="field">Pasal penetap (wajib untuk konfirmasi)<select value={rf.citing} onChange={e => setRf({ ...rf, citing: e.target.value })}><option value="">Pilih pasal</option>{provs.map(p => <option key={p.provision_version_id} value={p.provision_version_id}>{p.number_label}</option>)}</select></label>
       {partial && <AffectedPicker target={docs.find(d => d.id === rf.target_document_id)} value={affected} onChange={setAffected} />}
-      <div><button className="btn" disabled={busy || !rf.target_document_id || (partial && !affected.length)} onClick={() => run(async () => { await api("/corpus/relationships", { body: { source_document_id: doc.id, target_document_id: rf.target_document_id, relation_type: rf.relation_type, citing_provision_version_id: rf.citing || null, affected_provision_version_ids: partial ? affected : [] } }); setAffected([]); }, "Relasi diusulkan.")}>Usulkan relasi</button></div>
+      <div><button className="btn" disabled={busy || !rf.target_document_id || !rf.citing || (partial && !affected.length)} onClick={() => run(async () => { await api("/corpus/relationships", { body: { source_document_id: doc.id, target_document_id: rf.target_document_id, relation_type: rf.relation_type, citing_provision_version_id: rf.citing || null, affected_provision_version_ids: partial ? affected : [] } }); setAffected([]); }, "Relasi diusulkan.")}>Usulkan relasi</button></div>
     </div>}
     </>}
   </section>};

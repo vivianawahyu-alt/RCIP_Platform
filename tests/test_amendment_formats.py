@@ -1,0 +1,13 @@
+"""Pola penulisan yang dijumpai pada POJK perubahan asli."""
+from app.corpus.amendments import parse_amendments, preview_changes
+
+
+def test_ketentuan_pasal_dihapus():
+    ops = parse_amendments("diubah sebagai berikut:\n1. Ketentuan Pasal 4 dihapus.")
+    assert [(o["action"], o["provision"]) for o in ops] == [("DELETED", "Pasal 4")]
+
+
+def test_page_numbers_do_not_count_as_changes():
+    ops = parse_amendments("1. Ketentuan Pasal 6 diubah sehingga berbunyi sebagai berikut:\nPasal 6\n"
+                           "Bank wajib melakukan\n- 5 -\npemantauan.")
+    assert preview_changes({"Pasal 6": "Bank wajib melakukan\npemantauan."}, ops)[0]["action"] == "UNCHANGED"
