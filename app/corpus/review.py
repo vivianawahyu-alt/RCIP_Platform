@@ -16,6 +16,7 @@ from app.compliance.legal_position import legal_position_view, record_legal_posi
 from app.compliance.models import ApplicabilityDecision, Control, Obligation, ObligationControlMap
 from app.corpus.models import (Change, ChangeSet, Document, DocumentVersion, Provision, ProvisionVersion, Relationship,
                                TaxonomyLabel)
+from app.corpus.proposals import relationship_candidates
 from app.platform.governance import audit, enforce_maker_checker, record_approval
 from app.platform.models import AppUser, Outbox
 from app.platform.permissions import require
@@ -409,6 +410,13 @@ def _check_cycle(db: Session, source_id, target_id, relation_type: str, exclude_
                        f"Relasi melingkar: {tgt.canonical_number} sudah tercatat {cyc.relation_type} dokumen ini "
                        f"(status {cyc.state})", {"conflicting_relationship_id": str(cyc.id)})
     
+def _active_duplicate(db: Session, source_id, target_id, relation_type: str):
+    q = select(Relationship).where(Relationship.source_document_id == source_id,
+                                   Relationship.target_document_id == target_id,
+                                   Relationship.relation_type == relation_type, Relationship.state.in_(ACTIVE_REL))
+    return db.scalars(q).all()
+
+
 # Jenis relasi antarperaturan (FRD tabel relasi; SUPERSEDES = menggantikan, BR-RKM-009-5)
 REL_TYPES = {"AMENDS", "REVOKES", "PARTIALLY_REVOKES", "SUPERSEDES", "REFERS_TO", "IMPLEMENTS"}
 # Dokumen yang sudah tidak berlaku: hanya boleh dirujuk (REFERS_TO), tidak boleh diubah statusnya lagi
@@ -431,6 +439,25 @@ def _validate_relationship_target_status(target, relation_type: str):
         )
 
     return None
+
+
+@router.get("/documents/{doc_id}/relationship-candidates", response_model=ResponseWrapper[list])
+def list_relationship_candidates(doc_id: str, db: Session = Depends(get_db), _: AppUser = Depends(REL_READ)):
+    """Saran usulan relasi dari teks dokumen. Baca-saja; pengajuan tetap lewat POST /relationships."""
+    doc = get_or_404(db, Document, doc_id)
+
+    def blocker(target, relation_type):
+        dup = _active_duplicate(db, doc.id, target.id, relation_type)
+        if dup:
+            return "DUPLICATE_RELATION", str(dup[0].id)
+        try:  # aturan yang sama dengan saat pengajuan
+            _validate_relationship_target_status(target, relation_type)
+            _check_cycle(db, doc.id, target.id, relation_type)
+        except AppError as e:
+            return e.code, None
+        return None
+
+    return ResponseWrapper(data=relationship_candidates(db, doc, blocker))
 
 
 @router.post("/relationships", response_model=ResponseWrapper[dict])
@@ -456,6 +483,11 @@ def propose_relationship(
         target, body.relation_type
     )
     _check_cycle(db, body.source_document_id, body.target_document_id, body.relation_type)
+    # hanya usulan yang identik (pasal penetap sama) ditolak; pasal penetap berbeda tetap boleh diajukan
+    for dup in _active_duplicate(db, body.source_document_id, body.target_document_id, body.relation_type):
+        if sid(dup.citing_provision_version_id) == citation_id:
+            raise AppError(409, "DUPLICATE_RELATION", f"Relasi yang sama sudah ada (status {dup.state})",
+                           {"relationship_id": str(dup.id)})
     _check_citation_from_source(db, citation_id, body.source_document_id)
     affected = _affected(db, body.affected_provision_version_ids, body.target_document_id)
 

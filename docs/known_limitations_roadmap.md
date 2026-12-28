@@ -69,3 +69,9 @@ Fungsi dasarnya tersedia dan memenuhi kriteria penerimaan Proposal slide 28; rin
 | 3 | Produksi: compose prod, HTTPS, ClamAV, enkripsi at-rest, pemindaian dependensi, observabilitas terpusat | Kesiapan deployment |
 | 3 | Promosi jawaban copilot menjadi draf rekaman (W15) | Sesuai FRD, setelah copilot generatif |
 | 3 | Riwayat pasal lintas versi, metrik kualitas korpus, tenggat berulang (FR-RCI-007, FR-RKM-012, FR-AOM-008) | Prioritas S di FRD |
+
+## Backlog: pengisian tanggal berlaku manual oleh Analis (belum dikerjakan)
+
+Untuk dokumen berstatus NEEDS_MANUAL / NEEDS_REVIEW, Regulatory Analyst mengisi tanggal berlaku dengan wajib
+menyertakan: bukti (kutipan), dasar penetapan, sumber (halaman/pasal), dan jejak audit. Tanggal asumsi tidak
+boleh menjadi tanggal berlaku final; hasil hitungan "setelah N hari/bulan" hanya usulan.
