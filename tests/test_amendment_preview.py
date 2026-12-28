@@ -37,3 +37,5 @@ def test_confirmed_amends_gives_per_pasal_preview(client):
     items = client.get(f"{P}/corpus/changesets/{cs}/amendment-preview", headers=a).json()["data"]
     assert [(i["action"], i["provision"]) for i in items] == [("MODIFIED", "Pasal 1"), ("DELETED", "Pasal 2")]
     assert "<del>10</del> <ins>5</ins>" in items[0]["diff_html"]
+    rest = client.get(f"{P}/corpus/changesets/{cs}/untouched", headers=a).json()["data"]
+    assert rest == {"provisions": [], "complete": True}

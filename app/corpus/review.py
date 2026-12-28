@@ -17,7 +17,7 @@ from app.compliance.models import ApplicabilityDecision, Control, Obligation, Ob
 from app.corpus.models import (Change, ChangeSet, Document, DocumentVersion, Provision, ProvisionVersion, Relationship,
                                TaxonomyLabel)
 from app.ai.gateway import summarize_changes
-from app.corpus.amendments import parse_amendments, preview_changes
+from app.corpus.amendments import parse_amendments, preview_changes, untouched_provisions
 from app.corpus.summary import rule_point
 from app.corpus.proposals import relationship_candidates
 from app.platform.governance import audit, enforce_maker_checker, record_approval
@@ -210,7 +210,21 @@ def amendment_preview(cs_id: str, db: Session = Depends(get_db), _: AppUser = De
     return ResponseWrapper(data=_amendment_items(db, cs))
 
 
+@router.get("/changesets/{cs_id}/untouched", response_model=ResponseWrapper[dict])
+def untouched(cs_id: str, db: Session = Depends(get_db), _: AppUser = Depends(CHANGE_READ)):
+    """Pasal induk yang tidak disebut peraturan perubahan (baca-saja)."""
+    cs = get_or_404(db, ChangeSet, cs_id)
+    if not cs.is_cross_document:
+        raise AppError(422, "NOT_CROSS_DOCUMENT", "Daftar ini hanya untuk perbandingan lintas dokumen")
+    base, ops = _amendment_parts(db, cs)
+    return ResponseWrapper(data=untouched_provisions(base, ops))
+
+
 def _amendment_items(db: Session, cs: ChangeSet) -> list[dict]:
+    return preview_changes(*_amendment_parts(db, cs))
+
+
+def _amendment_parts(db: Session, cs: ChangeSet) -> tuple[dict, list]:
     def provisions(version_id) -> dict[str, str]:
         rows = db.execute(select(Provision.number_label, ProvisionVersion.text)
                           .join(Provision, Provision.id == ProvisionVersion.provision_id)
@@ -220,7 +234,7 @@ def _amendment_items(db: Session, cs: ChangeSet) -> list[dict]:
 
     amending = provisions(cs.new_version_id)
     ops = parse_amendments(amending.get("Pasal I", ""))
-    return preview_changes(provisions(cs.base_version_id), ops)
+    return provisions(cs.base_version_id), ops
 
 
 def _summary_items(db: Session, cs: ChangeSet) -> list[dict]:

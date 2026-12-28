@@ -79,16 +79,36 @@ def split_ayat(text: str):
     return parts if len(parts) == len(marks) else None
 
 
-def compare_ayat(old: str, new: str) -> list[dict]:
-    """Diff per ayat; daftar kosong bila salah satu teks tidak bisa dipecah."""
-    before, after = split_ayat(old), split_ayat(new)
-    if not before or not after:
-        return []
+_HURUF = re.compile(r"^[ \t]*([a-z])(\d*)\.[ \t]+", re.M)
+
+
+def split_huruf(text: str):
+    """{"": pengantar, "a": isi, "a1": isi}. None bila tidak ada rincian huruf atau urutannya tidak pasti."""
+    marks, last = [], "`"  # karakter sebelum "a"
+    for m in _HURUF.finditer(text):
+        if re.search(r"\bhuruf(\s+[a-z]\d*,?\s+(dan|atau|sampai dengan))?\s*$", text[:m.start()], re.I):
+            continue  # rujukan yang terpotong baris, mis. "dalam huruf\na. ..."
+        letter, number = m.group(1), m.group(2)
+        if letter != (last if number else chr(ord(last) + 1)):
+            return None
+        marks.append((m.start(), m.end(), f"{letter}{number}"))
+        last = letter
+    if len(marks) < 2:
+        return None
+    ends = [start for start, _, _ in marks[1:]] + [len(text)]
+    parts = {key: text[begin:end].strip() for (_, begin, key), end in zip(marks, ends)}
+    if len(parts) != len(marks):
+        return None
+    return {"": text[:marks[0][0]].strip(), **parts}
+
+
+def _part_changes(before: dict, after: dict, name: str) -> list[dict]:
     out = []
-    keys = sorted(before.keys() | after.keys(), key=lambda k: (int(k.rstrip("abcdefghijklmnopqrstuvwxyz")), k))
+    keys = sorted(before.keys() | after.keys(), key=lambda k: (int(re.sub(r"\D", "", k) or 0), k)
+                  if name == "ayat" else (k[:1], int(k[1:] or 0)))
     for key in keys:
         a, b = before.get(key), after.get(key)
-        deleted = b is not None and re.fullmatch(r"dihapus\s*\.?", b, re.I)
+        deleted = b is not None and re.fullmatch(r"dihapus\s*[.;]?", b, re.I)
         diff_html = None
         if a is None:
             action = "ADDED"
@@ -98,9 +118,37 @@ def compare_ayat(old: str, new: str) -> list[dict]:
             result = compare_texts(a, b)
             action = "UNCHANGED" if result["change_type"] is None else "MODIFIED"
             diff_html = result["diff_html"] if action == "MODIFIED" else None
-        out.append({"ayat": key, "action": action, "old_text": a, "new_text": None if deleted else b,
+        out.append({name: key, "action": action, "old_text": a, "new_text": None if deleted else b,
                     "diff_html": diff_html})
     return out
+
+
+def compare_huruf(old: str, new: str) -> list[dict]:
+    """Diff per huruf; daftar kosong bila salah satu teks tidak bisa dipecah. Huruf "" = kalimat pengantar."""
+    before, after = split_huruf(old), split_huruf(new)
+    if not before or not after:
+        return []
+    return [x for x in _part_changes(before, after, "huruf") if x["huruf"] or x["action"] != "UNCHANGED"]
+
+
+def compare_ayat(old: str, new: str) -> list[dict]:
+    """Diff per ayat (dan huruf di dalamnya); daftar kosong bila salah satu teks tidak bisa dipecah."""
+    before, after = split_ayat(old), split_ayat(new)
+    if not before or not after:
+        return []
+    out = _part_changes(before, after, "ayat")
+    for item in out:
+        item["huruf"] = compare_huruf(item["old_text"], item["new_text"]) if item["action"] == "MODIFIED" else []
+    return out
+
+
+def untouched_provisions(base: dict[str, str], ops: list[dict]) -> dict:
+    """Pasal induk yang tidak disebut instruksi mana pun. complete=False bila ada instruksi yang belum pasti."""
+    touched = {op["provision"] for op in ops}
+    unclear = not ops or any(op["action"] == "NEEDS_REVIEW" for op in ops)
+    labels = [p for p in base if p not in touched] if ops else []
+    labels.sort(key=lambda p: [int(x) if x.isdigit() else x for x in re.findall(r"\d+|[A-Z]+", p)])
+    return {"provisions": labels, "complete": not unclear}
 
 
 def preview_changes(base: dict[str, str], ops: list[dict]) -> list[dict]:
@@ -109,7 +157,7 @@ def preview_changes(base: dict[str, str], ops: list[dict]) -> list[dict]:
     for op in ops:
         label, action = op["provision"], op["action"]
         old = _clean(base[label]) if label in base else None
-        item = {**op, "old_text": old, "diff_html": None, "similarity": None, "ayat": []}
+        item = {**op, "old_text": old, "diff_html": None, "similarity": None, "ayat": [], "huruf": []}
         # pasal yang diubah/dihapus harus ada di induk; pasal sisipan tidak boleh sudah ada
         if (action in ("MODIFIED", "DELETED") and old is None) or (action == "ADDED" and old is not None):
             item["action"] = "NEEDS_REVIEW"
@@ -117,6 +165,8 @@ def preview_changes(base: dict[str, str], ops: list[dict]) -> list[dict]:
             result = compare_texts(old, op["new_text"])
             item.update(diff_html=result["diff_html"], similarity=result["similarity"],
                         ayat=compare_ayat(old, op["new_text"]))
+            if not item["ayat"]:
+                item["huruf"] = compare_huruf(old, op["new_text"])
             if result["change_type"] is None:
                 item["action"] = "UNCHANGED"
         out.append(item)
