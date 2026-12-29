@@ -104,6 +104,15 @@ class ControlIn(BaseModel):
     owner_id: Optional[str] = None
 
 
+class RiskEditIn(BaseModel):
+    title: str
+    severity: str
+
+
+class ControlEditIn(BaseModel):
+    title: str
+
+
 # ---------- profil & keberlakuan ----------
 @router.post("/profiles", response_model=ResponseWrapper[dict])
 def create_profile(body: ProfileIn, db: Session = Depends(get_db), user: AppUser = Depends(require("org_profile", "C"))):
@@ -613,6 +622,36 @@ def create_risk(body: RiskIn, db: Session = Depends(get_db), user: AppUser = Dep
     audit(db, user.id, "RISK_CREATED", "risk", r.id, after={"title": r.title, "severity": r.severity})
     db.commit()
     return ResponseWrapper(data={"id": str(r.id)})
+
+
+@router.patch("/risks/{risk_id}", response_model=ResponseWrapper[dict])
+def update_risk(risk_id: str, body: RiskEditIn, db: Session = Depends(get_db),
+                user: AppUser = Depends(require("risk", "U"))):
+    r = _get(db, Risk, risk_id)
+    title = body.title.strip()
+    if not title:
+        raise AppError(422, "TITLE_REQUIRED", "Judul risiko wajib diisi")
+    if body.severity not in {s.value for s in Severity}:
+        raise AppError(422, "BAD_SEVERITY", "severity harus CRITICAL, HIGH, MEDIUM, atau LOW")
+    before = {"title": r.title, "severity": r.severity}
+    r.title, r.severity = title, body.severity
+    audit(db, user.id, "RISK_UPDATED", "risk", r.id, before=before, after={"title": title, "severity": r.severity})
+    db.commit()
+    return ResponseWrapper(data={"id": str(r.id)})
+
+
+@router.patch("/controls/{control_id}", response_model=ResponseWrapper[dict])
+def update_control(control_id: str, body: ControlEditIn, db: Session = Depends(get_db),
+                   user: AppUser = Depends(require("control_library", "U"))):
+    c = _get(db, Control, control_id)
+    title = body.title.strip()
+    if not title:
+        raise AppError(422, "TITLE_REQUIRED", "Nama kontrol wajib diisi")
+    before = {"title": c.title}
+    c.title = title
+    audit(db, user.id, "CONTROL_UPDATED", "control", c.id, before=before, after={"title": title})
+    db.commit()
+    return ResponseWrapper(data={"id": str(c.id)})
 
 
 @router.post("/controls", response_model=ResponseWrapper[dict])

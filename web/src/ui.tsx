@@ -121,7 +121,8 @@ export const can = (role: Role, action: string): boolean => {
 const PAGE_READ: Record<string, [string, string][]> = {
   beranda: [["dashboard", "R"]], cari: [["corpus_search", "R"]], copilot: [["copilot_query", "X"]],
   regulasi: [["source_registry", "R"], ["document_version", "R"]], perubahan: [["change_review", "R"]],
-    katalog: [["corpus_search", "R"]], peraturan: [["corpus_search", "R"]],  // Katalog peraturan & halaman detail (semua peran)
+  monitoring: [["ingestion", "X"]],
+  katalog: [["corpus_search", "R"]], peraturan: [["corpus_search", "R"]],  // Katalog peraturan & halaman detail (semua peran)
   keberlakuan: [["applicability", "R"]], kewajiban: [["obligation", "R"]], kontrol: [["control_library", "R"]],
   asesmen: [["assessment_conclusion", "R"]], temuan: [["finding", "R"]], laporan: [["report_published", "R"]],
   audit: [["audit_trail", "R"]], admin: [["system_config", "R"], ["user_admin", "R"]],
