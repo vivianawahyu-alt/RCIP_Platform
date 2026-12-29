@@ -671,6 +671,7 @@ function AffectedPicker({ target, value, onChange }: { target?: Doc; value: stri
 const REL_STATE: Record<string, [string, string]> = {
   PROPOSED: ["Menunggu persetujuan Manajer", "amber"], REVISION_REQUESTED: ["Analis sedang melakukan revisi", "amber"],
   CONFIRMED: ["Disetujui", "green"], REJECTED: ["Ditolak", "red"],
+    RETRACTED: ["Dicabut", "red"], SUPERSEDED_BY_CORRECTION: ["Digantikan koreksi", "amber"],
 };
 
 export function RelasiItem({ r, provs, ctx, onDone, docs }: { r: any; provs: Prov[]; ctx: Ctx; onDone: () => void; docs?: Doc[] }) {
