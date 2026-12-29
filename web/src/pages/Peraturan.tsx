@@ -75,6 +75,10 @@ export function Peraturan({ ctx, id }: { ctx: Ctx; id?: string }) {
           {canDo(ctx.me.role, "doc_status", "U") && <button className="btn sm" style={{ marginTop: 12 }} onClick={() => ctx.go("regulasi")}>Ubah data di Korpus & pasal</button>}
         </section>
 
+        {canDo(ctx.me.role, "document_version", "R") && <StatusHistory key={`h-${d.id}`} docId={d.id} ctx={ctx} />}
+
+        <Hierarchy key={`i-${d.id}`} docId={d.id} ctx={ctx} />
+
         <section className="panel">
           <h2>Versi</h2>
           {d.versions.length ? <ul className="list">{d.versions.map(v => <li key={v.id}>
@@ -127,5 +131,54 @@ function Candidates({ docId, ctx }: { docId: string; ctx: Ctx }) {
       {c.proposal && canDo(ctx.me.role, "relationship", "C") && <button className="btn sm" disabled={busy}
         onClick={() => run(() => api("/corpus/relationships", { body: c.proposal }), "Usulan relasi diajukan. Muat ulang halaman untuk melihatnya.")}>Usulkan</button>}
     </li>)}</ul> : <Empty>Tidak ada kandidat terdeteksi.</Empty>}
+  </section>;
+}
+
+type StatusEvent = { id: string; changed_at: string; change_source: string; status_before: string; status_after: string;
+  justification: string | null; transitional_note: string | null; changed_by: string | null; version_number: number | null;
+  relationship: { relation_type: string; source_document_id: string; source_number: string } | null };
+
+const SOURCE: Record<string, string> = {
+  RELATIONSHIP: "Relasi terkonfirmasi", DATE: "Tanggal berlaku", MANUAL_OVERRIDE: "Override manual",
+  WITHDRAWAL: "Penarikan versi", SYNC: "Sinkronisasi korpus", RESTORE: "Pemulihan",
+};
+
+function StatusHistory({ docId, ctx }: { docId: string; ctx: Ctx }) {
+  const [rows] = useLoad<StatusEvent[]>(() => api(`/corpus/documents/${docId}/status-history`), [docId], ctx.notify);
+  return <section className="panel">
+    <h2>Asal-usul status</h2>
+    {rows === null ? <div>Memuat…</div> : rows.length ? <ul className="list">{rows.map(e => <li key={e.id}>
+      <div className="row" style={{ gap: 4 }}><Status s={e.status_before} /> → <Status s={e.status_after} /></div>
+      <div className="sub">{SOURCE[e.change_source] || e.change_source} · {fmtDate(e.changed_at)}{e.changed_by ? ` · oleh ${e.changed_by}` : ""}</div>
+      {e.relationship && <button className="rowlink" onClick={() => ctx.go(`peraturan/${e.relationship!.source_document_id}`)}>
+        <div className="small">{e.relationship.relation_type} dari {e.relationship.source_number}</div></button>}
+      {e.version_number && <div className="small muted">Versi {e.version_number}</div>}
+      {e.justification && <div className="small muted">Justifikasi: {e.justification}</div>}
+      {e.transitional_note && <div className="small muted">Catatan transisi: {e.transitional_note}</div>}
+    </li>)}</ul> : <Empty>Belum ada riwayat perubahan status.</Empty>}
+  </section>;
+}
+
+type Node = { id: string; canonical_number: string; title_id: string; depth: number };
+
+// Induk dan pelaksana dari relasi IMPLEMENTS yang sudah dikonfirmasi (docs/hierarchy.md).
+function Hierarchy({ docId, ctx }: { docId: string; ctx: Ctx }) {
+  const [h] = useLoad<{ ancestors: Node[]; descendants: Node[]; truncated: boolean }>(
+    () => api(`/corpus/documents/${docId}/hierarchy`), [docId], ctx.notify);
+  const group = (title: string, nodes: Node[]) => !!nodes.length && <div style={{ marginBottom: 10 }}>
+    <div className="small muted">{title}</div>
+    <ul className="list">{nodes.map(n => <li key={n.id} style={{ paddingLeft: (n.depth - 1) * 16 }}>
+      <button className="rowlink" onClick={() => ctx.go(`peraturan/${n.id}`)}><div className="title">{n.canonical_number}</div></button>
+      <div className="sub">{n.title_id}</div>
+    </li>)}</ul>
+  </div>;
+  return <section className="panel">
+    <h2>Hierarki induk-pelaksana</h2>
+    {h === null ? <div>Memuat…</div> : <>
+      {group("Induk", h.ancestors)}
+      {group("Peraturan pelaksana", h.descendants)}
+      {!h.ancestors.length && !h.descendants.length && <Empty>Belum ada relasi IMPLEMENTS terkonfirmasi.</Empty>}
+      {h.truncated && <p className="small muted">Masih ada tingkat yang tidak ditampilkan.</p>}
+    </>}
   </section>;
 }
