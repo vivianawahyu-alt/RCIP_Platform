@@ -314,8 +314,10 @@ def run(db, entries: Optional[list[dict]] = None) -> list[dict]:
             logger.exception("autofetch gagal untuk %s", e.get("download_url"))
             out.append({"download_url": e.get("download_url"), "status": "FAILED", "reason": str(ex)[:300]})
     audit(db, None, "AUTOFETCH_RUN", "autofetch", None,
-          after={"at": datetime.now(timezone.utc).isoformat(),
-                 "summary": {s: sum(r["status"] == s for r in out) for s in {r["status"] for r in out}}})
+          after={"failures": [{"url": r.get("download_url"), "reason": r.get("reason")}
+                              for r in out if r["status"] == "FAILED"],
+                 "at": datetime.now(timezone.utc).isoformat(),
+                 "summary": {s: sum(r["status"] == s for r in out) for s in {r["status"] for r in out}}})    
     db.commit()
     return out
 
