@@ -128,3 +128,15 @@ def test_renamed_and_retitled_document_follow_elsewhere(client, korpus):
     (new_folder / "dokumen.json").write_text(json.dumps(meta_new), encoding="utf-8")
     assert sync.import_all()["dokumen_diperbarui"] == 1
     assert _docs(client, a)[other]["title_id"] == "Judul paling baru"
+
+
+@pytest.mark.parametrize("kwargs,status,basis,expected", [
+    ({"never_published": True}, "DRAFT", None, True),
+    ({"never_published": False}, "DRAFT", None, False),     # sudah pernah terbit tanpa provenance = legacy
+    ({"never_published": True}, "IN_FORCE", None, False),   # status legacy tidak ditimpa
+    ({"never_published": True}, "DRAFT", "MANUAL_OVERRIDE", False),
+])
+def test_status_guard_for_existing_document_without_provenance(kwargs, status, basis, expected):
+    from types import SimpleNamespace
+    doc = SimpleNamespace(status=status, status_basis=basis, status_provenance_id=None)
+    assert sync._can_recalculate_document_status(doc, None, created_here=False, **kwargs) is expected

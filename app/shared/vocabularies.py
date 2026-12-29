@@ -147,7 +147,13 @@ class ReportState(StrEnum):
 
 # Titik kendali maker-checker (FRD §5.10, EKSIBIT 38)
 class ControlPoint:
-    MATERIALITY = 1; APPLICABILITY = 2; OBLIGATION = 3; ASSESSMENT_SIGNOFF = 4; FINDING_CLOSURE = 5; REPORT_ISSUE = 6
+    MATERIALITY = 1
+    APPLICABILITY = 2
+    OBLIGATION = 3
+    ASSESSMENT_SIGNOFF = 4
+    FINDING_CLOSURE = 5
+    REPORT_ISSUE = 6
+    RELATIONSHIP = 7
 
 
 # Jendela remediasi maksimum per severity (TRD EKSIBIT 37; MEDIUM/LOW = asumsi tim, dapat disetel)

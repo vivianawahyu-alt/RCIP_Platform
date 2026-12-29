@@ -19,6 +19,7 @@ from uuid import uuid4
 from app.corpus import services
 from app.corpus.models import (Change, ChangeSet, Document, DocumentVersion, Provision, ProvisionVersion, RegulatorySource,
                                TaxonomyLabel, VersionWithdrawal)
+from app.corpus.status_provenance import record_document_status_change
 from app.corpus.sources import get_source, normalise_url, require_active, url_allowed
 from app.platform.auth import current_user
 from app.platform.governance import audit
@@ -466,8 +467,9 @@ def confirm_text(pv_id: str, db: Session = Depends(get_db),
 def publish(version_id: str, db: Session = Depends(get_db),
             user: AppUser = Depends(require("document_version", "C"))):  # menerbitkan = membuat Document Version imutabel
     dv = _get(db, DocumentVersion, version_id)
-    services.publish_version(db, dv)
-    audit(db, user.id, "VERSION_PUBLISHED", "document_version", dv.id)
+    status_event = services.publish_version(db, dv, changed_by=user.id)
+    audit(db, user.id, "VERSION_PUBLISHED", "document_version", dv.id,
+          after={"status_provenance_event_id": str(status_event.id) if status_event else None})
     cs = services.auto_changeset(db, dv)  # FR-RCI-001: perbandingan otomatis dengan versi terbit sebelumnya
     if cs:
         cs.created_by, cs.trigger_type = user.id, "NEW_VERSION_PUBLISHED"
@@ -741,7 +743,11 @@ def decide_withdrawal(wid: str, body: WithdrawalDecision, db: Session = Depends(
     enforce_maker_checker(user.id, w.requested_by)
     dv = db.get(DocumentVersion, w.document_version_id)
     w.decided_by, w.decided_at, w.decision_reason = user.id, datetime.now(timezone.utc), (body.reason or "").strip() or None
-    doc = db.get(Document, dv.document_id)
+    # Lock dokumen sebelum mengecek apakah masih ada versi terbit; mencegah race dengan publish.
+    doc = db.scalar(select(Document).where(Document.id == dv.document_id).with_for_update()
+                    .execution_options(populate_existing=True))
+    if doc is None:
+        raise AppError(404, "DOCUMENT_NOT_FOUND", "Dokumen versi tidak ditemukan")
     if body.outcome == "REJECTED":
         w.state = "REJECTED"
         audit(db, user.id, "VERSION_WITHDRAWAL_REJECTED", "document_version", dv.id,
@@ -758,12 +764,18 @@ def decide_withdrawal(wid: str, body: WithdrawalDecision, db: Session = Depends(
                                                           DocumentVersion.state == VersionState.PUBLISHED.value).limit(1)):
             # FRD §5.4: DRAFT berarti belum pernah terbit. Dokumen yang pernah terbit lalu seluruh versi
             # terbitnya ditarik → UNKNOWN (RKR-19, BR-RKM-010-2: tidak dapat disitasi dalam laporan yang diterbitkan)
-            before_status = doc.status
-            doc.status = "UNKNOWN"
-            doc.status_basis, doc.status_justification, doc.transitional_note = None, None, None
-            doc.status_changed_by, doc.status_changed_at = user.id, datetime.now(timezone.utc)
-            audit(db, user.id, "DOCUMENT_STATUS_CHANGED", "document", doc.id, before={"status": before_status},
-                  after={"status": "UNKNOWN", "reason": "Seluruh versi terbit telah ditarik"})
+            status_event = record_document_status_change(
+                db, doc, status_after="UNKNOWN", change_source="WITHDRAWAL", changed_by=user.id,
+                basis_after=None, justification_after=None, transitional_note_after=None,
+                document_version_id=dv.id,
+                metadata={"withdrawal_id": str(w.id), "reason": w.reason,
+                          "all_published_versions_withdrawn": True},
+            )
+            if status_event is not None:
+                audit(db, user.id, "DOCUMENT_STATUS_CHANGED", "document", doc.id,
+                      before={"status": status_event.status_before, "basis": status_event.basis_before},
+                      after={"status": status_event.status_after, "reason": "Seluruh versi terbit telah ditarik",
+                             "provenance_event_id": str(status_event.id)})
         audit(db, user.id, "VERSION_WITHDRAWN", "document_version", dv.id,
               before={"state": "PUBLISHED"}, after={"state": dv.state, "reason": w.reason,
                                                    "requested_by": str(w.requested_by), "impact": w.impact})
@@ -803,13 +815,20 @@ def override_status(doc_id: str, body: StatusOverrideIn, db: Session = Depends(g
         raise AppError(422, "TRANSITION_NOTE_REQUIRED", "SUPERSEDED_WITH_TRANSITION wajib disertai catatan transisi (BR-RKM-010-3)")
     if body.status == doc.status:
         raise AppError(409, "STATUS_UNCHANGED", f"Status dokumen sudah {doc.status}")
-    before = {"status": doc.status, "basis": doc.status_basis}
-    doc.status, doc.status_basis, doc.status_justification = body.status, "MANUAL_OVERRIDE", justification
-    doc.transitional_note = note if body.status == "SUPERSEDED_WITH_TRANSITION" else None
-    doc.status_changed_by, doc.status_changed_at = user.id, datetime.now(timezone.utc)
-    audit(db, user.id, "STATUS_OVERRIDE_RECORDED", "document", doc.id, before=before,
-          after={"status": doc.status, "basis": "MANUAL_OVERRIDE", "justification": justification,
-                 "transitional_note": doc.transitional_note})
+    status_event = record_document_status_change(
+        db, doc, status_after=body.status, change_source="MANUAL_OVERRIDE", changed_by=user.id,
+        basis_after="MANUAL_OVERRIDE", justification_after=justification,
+        transitional_note_after=note if body.status == "SUPERSEDED_WITH_TRANSITION" else None,
+        metadata={"override_reason": justification},
+    )
+    audit(db, user.id, "STATUS_OVERRIDE_RECORDED", "document", doc.id,
+          before={"status": status_event.status_before, "basis": status_event.basis_before}
+                 if status_event else None,
+          after={"status": doc.status, "basis": doc.status_basis,
+                 "justification": doc.status_justification,
+                 "transitional_note": doc.transitional_note,
+                 "provenance_event_id": str(status_event.id if status_event else doc.status_provenance_id)
+                 if (status_event or doc.status_provenance_id) else None})
     db.commit()
     return ResponseWrapper(data={"id": str(doc.id), "status": doc.status, "status_basis": doc.status_basis})
 

@@ -34,8 +34,9 @@ from pathlib import Path
 
 from sqlalchemy import func, select
 from app.corpus.catalog import canonical_type, extract_year, find_twin, normalise_number
-from app.corpus.models import (Document, DocumentVersion, Provision, ProvisionVersion, RegulatorySource,
-                               TaxonomyLabel)
+from app.corpus.models import (Document, DocumentStatusHistory, DocumentVersion, Provision, ProvisionVersion,
+                               RegulatorySource, TaxonomyLabel)
+from app.corpus.status_provenance import record_document_status_change
 from app.platform.governance import audit
 from app.platform.models import AuditEvent
 from app.shared.config import settings
@@ -43,6 +44,33 @@ from app.shared.database import SessionLocal
 from app.shared.storage import get_object, put_object
 
 log = logging.getLogger("rcip.corpus_sync")
+
+
+def _status_from_effective_date(effective_date: date, *, today: date | None = None) -> str:
+    """Map a published version's effective date to the document's date-derived status."""
+    today = today or date.today()
+    return "NOT_YET_IN_FORCE" if effective_date > today else "IN_FORCE"
+
+
+def _can_recalculate_document_status(doc, current_event, *, created_here: bool,
+                                     never_published: bool = False) -> bool:
+    """Fail closed unless status provenance proves the current status is date-derived."""
+    if doc.status_basis in ("RELATIONSHIP", "MANUAL_OVERRIDE"):
+        return False
+    if doc.status_basis not in (None, "DATE"):
+        return False
+    if current_event is None:
+        # Draf yang belum pernah terbit di sini tidak punya status yang perlu dilindungi (bukan data legacy).
+        return bool(created_here) or (never_published and doc.status == "DRAFT"
+                                      and doc.status_basis is None and doc.status_provenance_id is None)
+    if current_event.document_id != doc.id:
+        return False
+    if current_event.change_source in ("RELATIONSHIP", "MANUAL_OVERRIDE", "WITHDRAWAL"):
+        return False
+    if (current_event.metadata_json or {}).get("protected_origin") == "WITHDRAWAL":
+        return False
+    return (doc.status_basis == "DATE" and current_event.change_source in ("DATE", "SYNC", "RESTORE")
+            and current_event.basis_after == "DATE")
 ROOT = Path(__file__).resolve().parents[2] / "data" / "korpus"
 FORMAT = 2
 EPOCH = "1970-01-01T00:00:00+00:00"
@@ -458,6 +486,7 @@ def _import_document(db, folder: Path, stats: dict) -> None:
     doc = db.get(Document, meta["id"]) if meta.get("id") else None
     if doc is None or normalise_number(doc.canonical_number) != number:
         doc = find_twin(db, number, meta.get("instrument_type"))
+    created_here = doc is None
 
     if meta.get("deleted_at"):
         if doc is not None:
@@ -545,6 +574,9 @@ def _import_document(db, folder: Path, stats: dict) -> None:
         )
     }
 
+    # dicatat SEBELUM versi dari folder diterapkan
+    never_published = not any(dv.state in FROZEN_STATES for dv in local.values())
+
     files = (
         [_read(p) for p in sorted((folder / "versi").glob("*.json"))]
         if (folder / "versi").exists()
@@ -558,14 +590,70 @@ def _import_document(db, folder: Path, stats: dict) -> None:
     ):
         _import_version(db, doc, folder, v, local, stats)
 
-    # Status dokumen mengikuti versinya.
-    states = {dv.state for dv in local.values()}
+    # Status dokumen tidak boleh diturunkan hanya dari keberadaan state PUBLISHED.
+    # Hanya provenance DATE/SYNC-DATE yang dapat dievaluasi ulang. Pointer NULL pada dokumen
+    # existing diperlakukan fail-closed; dokumen yang baru dibuat oleh import ini boleh diinisialisasi.
+    # Flush metadata/label/versi import terlebih dahulu agar refresh saat row-lock tidak
+    # membuang perubahan pending; lalu kunci sebelum mengevaluasi pointer/basis.
+    db.flush()
+    doc = db.scalar(select(Document).where(Document.id == doc.id).with_for_update()
+                    .execution_options(populate_existing=True))
+    if doc is None:
+        return
+    versions_now = db.scalars(select(DocumentVersion).where(DocumentVersion.document_id == doc.id)).all()
+    published_now = max((v for v in versions_now if v.state == "PUBLISHED"),
+                        key=lambda v: (v.version_number, v.id), default=None)
+    withdrawn_now = max((v for v in versions_now if v.state == "WITHDRAWN"),
+                        key=lambda v: (v.version_number, v.id), default=None)
+    current_event = (db.get(DocumentStatusHistory, doc.status_provenance_id)
+                     if doc.status_provenance_id else None)
 
-    if "PUBLISHED" in states:
-        doc.status = "IN_FORCE"
-    elif doc.status == "IN_FORCE":
-        # pernah terbit lalu seluruh versinya ditarik → UNKNOWN (sama dengan penarikan di laptop asal)
-        doc.status = "UNKNOWN" if "WITHDRAWN" in states else "DRAFT"
+    # Status legacy tanpa event tidak aman ditimpa, kecuali dokumen baru yang sedang
+    # diinisialisasi oleh proses import ini.
+    can_recalculate_status = _can_recalculate_document_status(
+        doc, current_event, created_here=created_here, never_published=never_published,
+    )
+
+    if can_recalculate_status and published_now is not None:
+        desired_status = _status_from_effective_date(published_now.effective_date)
+        status_event = record_document_status_change(
+            db, doc, status_after=desired_status, change_source="SYNC", changed_by=None,
+            basis_after="DATE", justification_after=None, transitional_note_after=None,
+            document_version_id=published_now.id,
+            metadata={"source_folder": folder.name, "effective_date": published_now.effective_date.isoformat(),
+                      "sync_reason": "PUBLISHED_VERSION_EFFECTIVITY"},
+        )
+        if status_event is not None:
+            audit(db, None, "DOCUMENT_STATUS_CHANGED", "document", doc.id,
+                  before={"status": status_event.status_before, "basis": status_event.basis_before},
+                  after={"status": status_event.status_after, "basis": status_event.basis_after,
+                         "change_source": "SYNC", "document_version_id": str(published_now.id),
+                         "provenance_event_id": str(status_event.id)})
+    elif can_recalculate_status and published_now is None and withdrawn_now is not None:
+        # Sinkronisasi dapat membawa fakta penarikan, tetapi tidak meniru keputusan lokal secara diam-diam.
+        # UNKNOWN dicatat sebagai turunan withdrawal dan menjadi protected untuk impor berikutnya.
+        status_event = record_document_status_change(
+            db, doc, status_after="UNKNOWN", change_source="SYNC", changed_by=None,
+            basis_after=None, justification_after=None, transitional_note_after=None,
+            document_version_id=withdrawn_now.id,
+            metadata={"source_folder": folder.name, "sync_reason": "ALL_PUBLISHED_VERSIONS_WITHDRAWN",
+                      "protected_origin": "WITHDRAWAL"},
+        )
+        if status_event is not None:
+            audit(db, None, "DOCUMENT_STATUS_CHANGED", "document", doc.id,
+                  before={"status": status_event.status_before, "basis": status_event.basis_before},
+                  after={"status": "UNKNOWN", "change_source": "SYNC", "protected_origin": "WITHDRAWAL",
+                         "provenance_event_id": str(status_event.id)})
+    elif not can_recalculate_status and (published_now is not None or withdrawn_now is not None):
+        stats["peringatan"].append(
+            f"{doc.canonical_number}: status tidak ditimpa oleh sync karena provenance tidak tersedia "
+            "atau status dilindungi; diperlukan rekonsiliasi manual."
+        )
+    elif can_recalculate_status and published_now is None and withdrawn_now is None and doc.status != "DRAFT":
+        stats["peringatan"].append(
+            f"{doc.canonical_number}: tidak ditemukan versi PUBLISHED/WITHDRAWN untuk mengevaluasi "
+            "status; status lama dipertahankan dan perlu rekonsiliasi manual."
+        )
 
 
 def import_all() -> dict:

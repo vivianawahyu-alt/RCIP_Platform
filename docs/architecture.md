@@ -117,13 +117,17 @@ sequenceDiagram
     R-->>M: 200 {state: CLOSED} + header X-Correlation-Id
 ```
 
-## 5. Rantai kepatuhan sebagai foreign key
+## 5. Provenance status dokumen (G7.1)
+
+Setiap transisi status dokumen dicatat oleh `app/corpus/status_provenance.py` ke `corpus.document_status_history`. Pointer `corpus.document.status_provenance_id` menunjuk event yang menjadi dasar status saat ini; `previous_event_id` menjaga rantai per dokumen dengan composite foreign key. Helper mengunci baris dokumen dan hanya melakukan flush, sedangkan commit tetap menjadi tanggung jawab route/worker/import caller. Dokumen legacy tetap dapat dibaca dengan pointer NULL. Rincian skema, sumber perubahan, integrasi sync, dan batas pemulihan ada di [Document Status Provenance](document_status_provenance.md).
+
+## 6. Rantai kepatuhan sebagai foreign key
 
 `regulatory_source → document → document_version → provision_version → (change) → applicability_decision → obligation → risk/control (obligation_control_map) → evidence → assessment → finding → remediation_action → approval → compliance_report → audit_event`
 
 Semua FK `ON DELETE RESTRICT`; tidak ada penghapusan berantai. ERD lengkap: [erd.md](erd.md).
 
-## 6. Pagar pengaman yang ditegakkan di database (bukan hanya UI)
+## 7. Pagar pengaman yang ditegakkan di database (bukan hanya UI)
 
 | Aturan | Mekanisme |
 |---|---|
@@ -136,7 +140,7 @@ Semua FK `ON DELETE RESTRICT`; tidak ada penghapusan berantai. ERD lengkap: [erd
 | Operasional EFFECTIVE dilarang bila desain INEFFECTIVE | CHECK `ck_assessment_design_operating` |
 | Parameter runtime dalam batas | CHECK `ck_config_bounds` |
 
-## 7. Keputusan arsitektur (ringkas)
+## 8. Keputusan arsitektur (ringkas)
 
 | ADR | Keputusan | Alasan |
 |---|---|---|
@@ -145,6 +149,6 @@ Semua FK `ON DELETE RESTRICT`; tidak ada penghapusan berantai. ERD lengkap: [erd
 | ADR-03 | Transactional outbox | Event tidak hilang bila worker mati; propagasi materialitas juga dijalankan sinkron saat konfirmasi |
 | ADR-04 | AI Gateway tunggal | Log prompt/model/versi, validasi skema, grounding verbatim, degradasi tanpa LLM |
 
-## 8. Observabilitas
+## 9. Observabilitas
 
 Setiap respons membawa `X-Correlation-Id` yang juga ditulis ke `audit_event.correlation_id`; log permintaan berbentuk JSON (metode, path, status, durasi). `GET /api/v1/metrics` (Admin/Auditor) memberi hitungan per endpoint, latensi rata-rata, error 5xx, login gagal, pembatasan laju, dan percobaan SoD yang diblokir.
