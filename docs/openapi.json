@@ -1351,6 +1351,61 @@
               ],
               "title": "As Of"
             }
+          },
+          {
+            "name": "theme",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Theme"
+            }
+          },
+          {
+            "name": "population",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Population"
+            }
+          },
+          {
+            "name": "label_state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(SUGGESTED|CONFIRMED)$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Label State"
+            }
           }
         ],
         "responses": {
@@ -1521,6 +1576,61 @@
               "default": 0,
               "title": "Offset"
             }
+          },
+          {
+            "name": "theme",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Theme"
+            }
+          },
+          {
+            "name": "population",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Population"
+            }
+          },
+          {
+            "name": "label_state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(SUGGESTED|CONFIRMED)$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Label State"
+            }
           }
         ],
         "responses": {
@@ -1630,13 +1740,73 @@
         }
       }
     },
+    "/api/v1/corpus/documents/{doc_id}/hierarchy": {
+      "get": {
+        "tags": [
+          "corpus"
+        ],
+        "summary": "Document Hierarchy",
+        "description": "Hierarchy induk-anak: relasi IMPLEMENTS terkonfirmasi (ancestors = induk, descendants = pelaksana).\n\nSatu peraturan boleh punya beberapa induk. Relasi dikelola lewat /relationships. Lihat docs/hierarchy.md.",
+        "operationId": "document_hierarchy_api_v1_corpus_documents__doc_id__hierarchy_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "doc_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Doc Id"
+            }
+          },
+          {
+            "name": "max_depth",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 20,
+              "minimum": 1,
+              "default": 10,
+              "title": "Max Depth"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseWrapper_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/corpus/versions/{version_id}": {
       "patch": {
         "tags": [
           "corpus"
         ],
         "summary": "Update Version",
-        "description": "Perbaiki tanggal berlaku versi yang MASIH DRAF. Versi terbit imutabel: tarik lalu unggah ulang.",
+        "description": "Perbaiki metadata effectivity versi yang masih draf; perubahan nyata wajib beralasan dan diaudit.\n\nField: effective_date, end_date (null = kosongkan), effective_evidence, end_evidence, reason. Update bersifat\nparsial. end_date tidak boleh lebih awal dari effective_date. Versi terbit/ditarik ditolak (409 VERSION_FROZEN).\nMelewati end_date hanya memunculkan penanda is_expired; status resmi tidak diubah. Lihat docs/effectivity.md.",
         "operationId": "update_version_api_v1_corpus_versions__version_id__patch",
         "security": [
           {
@@ -2300,6 +2470,60 @@
         }
       }
     },
+    "/api/v1/corpus/autofetch/run": {
+      "post": {
+        "tags": [
+          "corpus-autofetch"
+        ],
+        "summary": "Run Now",
+        "description": "Menjalankan job pengambilan otomatis sekarang juga (job yang sama dengan jadwal harian).",
+        "operationId": "run_now_api_v1_corpus_autofetch_run_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseWrapper_list_"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/corpus/autofetch/runs": {
+      "get": {
+        "tags": [
+          "corpus-autofetch"
+        ],
+        "summary": "Recent Runs",
+        "description": "Riwayat 30 kejadian terakhir job (berjalan, dokumen masuk, ditolak validasi).",
+        "operationId": "recent_runs_api_v1_corpus_autofetch_runs_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseWrapper_list_"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/corpus/changesets": {
       "get": {
         "tags": [
@@ -2333,6 +2557,291 @@
         ],
         "summary": "Get Changeset",
         "operationId": "get_changeset_api_v1_corpus_changesets__cs_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cs_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cs Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseWrapper_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/corpus/changesets/{cs_id}/amendment-preview": {
+      "get": {
+        "tags": [
+          "corpus-review"
+        ],
+        "summary": "Amendment Preview",
+        "description": "Diff per pasal untuk perbandingan lintas dokumen: instruksi \"Pasal I\" vs peraturan induk.\nBaca-saja: tidak membuat Change; keputusan tetap di tangan peninjau.",
+        "operationId": "amendment_preview_api_v1_corpus_changesets__cs_id__amendment_preview_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cs_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cs Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseWrapper_list_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/corpus/changesets/{cs_id}/untouched": {
+      "get": {
+        "tags": [
+          "corpus-review"
+        ],
+        "summary": "Untouched",
+        "description": "Pasal induk yang tidak disebut peraturan perubahan (baca-saja).",
+        "operationId": "untouched_api_v1_corpus_changesets__cs_id__untouched_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cs_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cs Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseWrapper_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/corpus/changesets/{cs_id}/summary": {
+      "post": {
+        "tags": [
+          "corpus-review"
+        ],
+        "summary": "Changeset Summary",
+        "description": "Draf ringkasan perubahan. Tidak mengubah status apa pun; isinya dicatat di jejak audit.",
+        "operationId": "changeset_summary_api_v1_corpus_changesets__cs_id__summary_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cs_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cs Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseWrapper_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/corpus/changesets/{cs_id}/results": {
+      "post": {
+        "tags": [
+          "corpus-review"
+        ],
+        "summary": "Save Compare Result",
+        "description": "Menyimpan snapshot hasil compare. Hasil yang sama tidak disimpan dua kali.",
+        "operationId": "save_compare_result_api_v1_corpus_changesets__cs_id__results_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cs_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cs Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseWrapper_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "corpus-review"
+        ],
+        "summary": "Get Compare Result",
+        "operationId": "get_compare_result_api_v1_corpus_changesets__cs_id__results_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cs_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Cs Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseWrapper_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/corpus/changesets/{cs_id}/affected": {
+      "get": {
+        "tags": [
+          "corpus-review"
+        ],
+        "summary": "Affected Objects",
+        "description": "Daftar tinjau: kewajiban dan kontrol yang bersitasi ke pasal yang berubah. Baca-saja, tidak menandai apa pun.",
+        "operationId": "affected_objects_api_v1_corpus_changesets__cs_id__affected_get",
         "security": [
           {
             "HTTPBearer": []
@@ -2683,6 +3192,54 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ResponseWrapper_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/corpus/documents/{doc_id}/relationship-candidates": {
+      "get": {
+        "tags": [
+          "corpus-review"
+        ],
+        "summary": "List Relationship Candidates",
+        "description": "Saran usulan relasi dari teks dokumen. Baca-saja; pengajuan tetap lewat POST /relationships.",
+        "operationId": "list_relationship_candidates_api_v1_corpus_documents__doc_id__relationship_candidates_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "doc_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Doc Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseWrapper_list_"
                 }
               }
             }
@@ -3495,6 +4052,1063 @@
         }
       }
     },
+    "/api/v1/corpus/relationship-change-requests": {
+      "get": {
+        "tags": [
+          "corpus-relationship-change"
+        ],
+        "summary": "List Change Requests",
+        "description": "Daftar permintaan retraction/correction, terbaru dulu.",
+        "operationId": "list_change_requests_api_v1_corpus_relationship_change_requests_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "relationship_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Relationship Id"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "PROPOSED",
+                    "REVISION_REQUESTED",
+                    "APPROVED",
+                    "REJECTED",
+                    "CANCELLED"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Berhasil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelationshipChangeListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/corpus/relationship-change-requests/{request_id}": {
+      "get": {
+        "tags": [
+          "corpus-relationship-change"
+        ],
+        "summary": "Get Change Request",
+        "description": "Rincian satu permintaan beserta keputusan dan relasi aslinya.",
+        "operationId": "get_change_request_api_v1_corpus_relationship_change_requests__request_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Berhasil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelationshipChangeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "corpus-relationship-change"
+        ],
+        "summary": "Update Change Request",
+        "description": "Analis pembuat menyunting permintaan yang belum diputuskan.",
+        "operationId": "update_change_request_api_v1_corpus_relationship_change_requests__request_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeRequestEditIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Berhasil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelationshipChangeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN, OUT_OF_SCOPE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "INVALID_STATE, INVALID_STATUS_TRANSITION, RELATION_CYCLE, DUPLICATE_RELATION, VERSION_WITHDRAWN, VERSION_NOT_PUBLISHED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR, REASON_REQUIRED, BAD_PROPOSED_VALUES, FIELD_NOT_CORRECTABLE, BAD_RELATION_TYPE, NO_CHANGES, CITATION_REQUIRED, CITATION_INVALID, CITATION_UNRESOLVED, CITATION_NOT_IN_SOURCE, AFFECTED_NOT_IN_TARGET, SCOPE_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/corpus/relationships/{rid}/change-requests": {
+      "post": {
+        "tags": [
+          "corpus-relationship-change"
+        ],
+        "summary": "Create Change Request",
+        "description": "Analis mengajukan retraction/correction; header Idempotency-Key (UUID) wajib.",
+        "operationId": "create_change_request_api_v1_corpus_relationships__rid__change_requests_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Rid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Idempotency-Key",
+              "format": "uuid"
+            },
+            "description": "UUID per pengajuan; pakai ulang saat mencoba lagi."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeRequestIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Berhasil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelationshipChangeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "INVALID_STATE, OPEN_REQUEST_EXISTS, IDEMPOTENCY_CONFLICT, INVALID_STATUS_TRANSITION, RELATION_CYCLE, DUPLICATE_RELATION, VERSION_WITHDRAWN, VERSION_NOT_PUBLISHED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR, BAD_REQUEST_TYPE, BAD_IDEMPOTENCY_KEY, REASON_REQUIRED, BAD_PROPOSED_VALUES, FIELD_NOT_CORRECTABLE, BAD_RELATION_TYPE, NO_CHANGES, CITATION_REQUIRED, CITATION_INVALID, CITATION_UNRESOLVED, CITATION_NOT_IN_SOURCE, AFFECTED_NOT_IN_TARGET, SCOPE_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/corpus/relationship-change-requests/{request_id}/resubmit": {
+      "post": {
+        "tags": [
+          "corpus-relationship-change"
+        ],
+        "summary": "Resubmit Change Request",
+        "description": "Analis pembuat mengajukan ulang setelah revisi diminta.",
+        "operationId": "resubmit_change_request_api_v1_corpus_relationship_change_requests__request_id__resubmit_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ChangeRequestEditIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Berhasil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelationshipChangeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN, OUT_OF_SCOPE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "INVALID_STATE, INVALID_STATUS_TRANSITION, RELATION_CYCLE, DUPLICATE_RELATION, VERSION_WITHDRAWN, VERSION_NOT_PUBLISHED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR, REASON_REQUIRED, BAD_PROPOSED_VALUES, FIELD_NOT_CORRECTABLE, BAD_RELATION_TYPE, NO_CHANGES, CITATION_REQUIRED, CITATION_INVALID, CITATION_UNRESOLVED, CITATION_NOT_IN_SOURCE, AFFECTED_NOT_IN_TARGET, SCOPE_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/corpus/relationship-change-requests/{request_id}/cancel": {
+      "post": {
+        "tags": [
+          "corpus-relationship-change"
+        ],
+        "summary": "Cancel Change Request",
+        "description": "Analis pembuat membatalkan permintaan (alasan wajib).",
+        "operationId": "cancel_change_request_api_v1_corpus_relationship_change_requests__request_id__cancel_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeReasonIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Berhasil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelationshipChangeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN, OUT_OF_SCOPE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "INVALID_STATE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR, REASON_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/corpus/relationship-change-requests/{request_id}/legal-note": {
+      "post": {
+        "tags": [
+          "corpus-relationship-change"
+        ],
+        "summary": "Legal Note Change Request",
+        "description": "Peninjau Hukum memberi catatan hukum tanpa mengubah isi permintaan.",
+        "operationId": "legal_note_change_request_api_v1_corpus_relationship_change_requests__request_id__legal_note_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeNoteIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Berhasil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelationshipChangeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "INVALID_STATE, REVISION_PENDING",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR, REASON_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/corpus/relationship-change-requests/{request_id}/request-revision": {
+      "post": {
+        "tags": [
+          "corpus-relationship-change"
+        ],
+        "summary": "Request Revision Change Request",
+        "description": "Peninjau Hukum meminta revisi: PROPOSED → REVISION_REQUESTED.",
+        "operationId": "request_revision_change_request_api_v1_corpus_relationship_change_requests__request_id__request_revision_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeNoteIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Berhasil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelationshipChangeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "INVALID_STATE, REVISION_PENDING",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR, REASON_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/corpus/relationship-change-requests/{request_id}/approve": {
+      "post": {
+        "tags": [
+          "corpus-relationship-change"
+        ],
+        "summary": "Approve Change Request",
+        "description": "Manajer menyetujui; diblokir 409 bila dampak ke status dokumen tidak dapat dibuktikan.",
+        "operationId": "approve_change_request_api_v1_corpus_relationship_change_requests__request_id__approve_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Berhasil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelationshipChangeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN, SOD_VIOLATION",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "INVALID_STATE, REVISION_PENDING, STATUS_OUTCOME_UNPROVEN, INVALID_STATUS_TRANSITION, RELATION_CYCLE, DUPLICATE_RELATION, VERSION_WITHDRAWN, VERSION_NOT_PUBLISHED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "NO_CHANGES, CITATION_REQUIRED, CITATION_INVALID, CITATION_UNRESOLVED, CITATION_NOT_IN_SOURCE, AFFECTED_NOT_IN_TARGET, SCOPE_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/corpus/relationship-change-requests/{request_id}/reject": {
+      "post": {
+        "tags": [
+          "corpus-relationship-change"
+        ],
+        "summary": "Reject Change Request",
+        "description": "Manajer menolak (alasan wajib); relasi asli tidak berubah.",
+        "operationId": "reject_change_request_api_v1_corpus_relationship_change_requests__request_id__reject_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeReasonIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Berhasil",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelationshipChangeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN, SOD_VIOLATION",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "INVALID_STATE, REVISION_PENDING",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "VALIDATION_ERROR, REASON_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "INTERNAL_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/compliance/profiles": {
       "get": {
         "tags": [
@@ -4169,6 +5783,186 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ResponseWrapper_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/compliance/templates": {
+      "get": {
+        "tags": [
+          "compliance"
+        ],
+        "summary": "Risk Templates",
+        "description": "Template standar risiko & kontrol (butir 16).",
+        "operationId": "risk_templates_api_v1_compliance_templates_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseWrapper_list_"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/compliance/obligations/{ob_id}/suggestion": {
+      "get": {
+        "tags": [
+          "compliance"
+        ],
+        "summary": "Suggest For Obligation",
+        "description": "Draf saran risiko & kontrol (butir 9-10). Baca-saja: tidak menyimpan apa pun.",
+        "operationId": "suggest_for_obligation_api_v1_compliance_obligations__ob_id__suggestion_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ob_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ob Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseWrapper_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/compliance/obligations/{ob_id}/suggestion/decision": {
+      "post": {
+        "tags": [
+          "compliance"
+        ],
+        "summary": "Decide Suggestion",
+        "description": "Mencatat keputusan manusia atas saran. Tidak membuat risiko/kontrol: nilai akhir dibaca dari rekaman\nyang tersimpan, bukan dari isian klien. Saran dan keputusan masuk jejak audit (append-only).",
+        "operationId": "decide_suggestion_api_v1_compliance_obligations__ob_id__suggestion_decision_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ob_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ob Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuggestionDecisionIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseWrapper_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/compliance/obligations/{ob_id}/suggestion/decisions": {
+      "get": {
+        "tags": [
+          "compliance"
+        ],
+        "summary": "Suggestion Decisions",
+        "operationId": "suggestion_decisions_api_v1_compliance_obligations__ob_id__suggestion_decisions_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ob_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Ob Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseWrapper_list_"
                 }
               }
             }
@@ -5514,6 +7308,54 @@
             }
           }
         },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResponseWrapper_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/compliance/evidence/{eid}/analysis": {
+      "get": {
+        "tags": [
+          "findings"
+        ],
+        "summary": "Analyze Evidence",
+        "description": "Butir 15: saran untuk peninjau. Baca saja; keputusan tetap lewat /review.",
+        "operationId": "analyze_evidence_api_v1_compliance_evidence__eid__analysis_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "eid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Eid"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -7300,6 +9142,7 @@
         "properties": {
           "file": {
             "type": "string",
+            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "File"
           },
@@ -7319,6 +9162,7 @@
         "properties": {
           "file": {
             "type": "string",
+            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "File"
           },
@@ -7338,6 +9182,7 @@
         "properties": {
           "file": {
             "type": "string",
+            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "File"
           },
@@ -7371,6 +9216,34 @@
         ],
         "title": "Body_upload_version_api_v1_corpus_documents__doc_id__versions_post"
       },
+      "ChangeNoteIn": {
+        "properties": {
+          "note": {
+            "type": "string",
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "note"
+        ],
+        "title": "ChangeNoteIn"
+      },
+      "ChangeReasonIn": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "ChangeReasonIn"
+      },
       "ChangeRequest": {
         "properties": {
           "base_version_id": {
@@ -7388,6 +9261,67 @@
           "new_version_id"
         ],
         "title": "ChangeRequest"
+      },
+      "ChangeRequestEditIn": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "proposed_values": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CorrectionValues"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ChangeRequestEditIn"
+      },
+      "ChangeRequestIn": {
+        "properties": {
+          "request_type": {
+            "type": "string",
+            "title": "Request Type",
+            "enum": [
+              "RETRACTION",
+              "CORRECTION"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "proposed_values": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CorrectionValues"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request_type",
+          "reason"
+        ],
+        "title": "ChangeRequestIn"
       },
       "CitationResolveRequest": {
         "properties": {
@@ -8238,6 +10172,36 @@
               }
             ],
             "title": "Required Evidence"
+          },
+          "regulated_entity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Regulated Entity"
+          },
+          "prohibited_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Prohibited Actions",
+            "default": []
+          },
+          "condition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Condition"
           }
         },
         "type": "object",
@@ -9149,6 +11113,50 @@
         ],
         "title": "SuggestIn"
       },
+      "SuggestionDecisionIn": {
+        "properties": {
+          "decision": {
+            "type": "string",
+            "enum": [
+              "ACCEPT",
+              "REJECT"
+            ],
+            "title": "Decision"
+          },
+          "risk_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Risk Id"
+          },
+          "control_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Control Id"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "decision"
+        ],
+        "title": "SuggestionDecisionIn"
+      },
       "UserCreateIn": {
         "properties": {
           "username": {
@@ -9323,6 +11331,56 @@
             ],
             "title": "Plain Language Summary"
           },
+          "regulated_entity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Regulated Entity"
+          },
+          "required_actions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Actions"
+          },
+          "prohibited_actions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prohibited Actions"
+          },
+          "condition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Condition"
+          },
           "low_confidence_reviewed": {
             "type": "boolean",
             "title": "Low Confidence Reviewed",
@@ -9402,15 +11460,64 @@
       "VersionUpdate": {
         "properties": {
           "effective_date": {
-            "type": "string",
-            "format": "date",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Effective Date"
+          },
+          "end_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Date"
+          },
+          "effective_evidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Evidence"
+          },
+          "end_evidence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Evidence"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           }
         },
         "type": "object",
-        "required": [
-          "effective_date"
-        ],
         "title": "VersionUpdate"
       },
       "WithdrawRequest": {
@@ -9480,6 +11587,453 @@
           "note"
         ],
         "title": "NoteIn"
+      },
+      "CorrectionValues": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "relation_type": {
+            "type": "string",
+            "enum": [
+              "AMENDS",
+              "REVOKES",
+              "PARTIALLY_REVOKES",
+              "SUPERSEDES",
+              "REFERS_TO",
+              "IMPLEMENTS"
+            ]
+          },
+          "citing_provision_version_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "affected_provisions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
+      "RelationshipChangeRequest": {
+        "type": "object",
+        "required": [
+          "id",
+          "relationship_id",
+          "request_type",
+          "state",
+          "reason",
+          "proposed_values",
+          "maker_id",
+          "maker",
+          "last_editor_id",
+          "last_editor",
+          "legal_note",
+          "legal_reviewer",
+          "cancel_reason",
+          "approval_id",
+          "result_relationship_id",
+          "created_at",
+          "decision",
+          "relationship"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "relationship_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "request_type": {
+            "type": "string",
+            "enum": [
+              "RETRACTION",
+              "CORRECTION"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "PROPOSED",
+              "REVISION_REQUESTED",
+              "APPROVED",
+              "REJECTED",
+              "CANCELLED"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "proposed_values": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CorrectionValues"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "maker_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "maker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_editor_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "last_editor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "legal_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "legal_reviewer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cancel_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "approval_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "result_relationship_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "type": "object",
+                "required": [
+                  "outcome",
+                  "reason",
+                  "checker_id",
+                  "checker",
+                  "decided_at"
+                ],
+                "properties": {
+                  "outcome": {
+                    "type": "string",
+                    "enum": [
+                      "APPROVED",
+                      "REJECTED"
+                    ]
+                  },
+                  "reason": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "checker_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "checker": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "decided_at": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "relationship": {
+            "type": "object",
+            "required": [
+              "id",
+              "state",
+              "relation_type",
+              "source_document_id",
+              "target_document_id",
+              "citing_provision_version_id",
+              "note",
+              "affected_provisions",
+              "corrects_relationship_id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "CONFIRMED",
+                  "RETRACTED",
+                  "SUPERSEDED_BY_CORRECTION"
+                ]
+              },
+              "relation_type": {
+                "type": "string",
+                "enum": [
+                  "AMENDS",
+                  "REVOKES",
+                  "PARTIALLY_REVOKES",
+                  "SUPERSEDES",
+                  "REFERS_TO",
+                  "IMPLEMENTS"
+                ]
+              },
+              "source_document_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "target_document_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "citing_provision_version_id": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "note": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "affected_provisions": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              },
+              "corrects_relationship_id": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "RelationshipChangeResponse": {
+        "type": "object",
+        "required": [
+          "success",
+          "message",
+          "data",
+          "timestamp"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/RelationshipChangeRequest"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "RelationshipChangeListResponse": {
+        "type": "object",
+        "required": [
+          "success",
+          "message",
+          "data",
+          "timestamp"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RelationshipChangeRequest"
+            }
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "required": [
+          "success",
+          "error_code",
+          "message",
+          "data",
+          "type",
+          "title",
+          "status",
+          "code",
+          "detail",
+          "instance",
+          "correlation_id",
+          "offending"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "const": false
+          },
+          "error_code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "type": "null"
+          },
+          "type": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "correlation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offending": {
+            "anyOf": [
+              {
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       }
     },
     "securitySchemes": {

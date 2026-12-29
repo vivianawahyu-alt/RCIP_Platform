@@ -27,8 +27,8 @@ Konvensi: semua ID UUID v4; waktu `timestamptz` (UTC); tanggal hukum `date`. Kol
 | `corpus.provision` | Identitas ketentuan (Pasal) lintas versi. | 165 |
 | `corpus.provision_version` | Teks ketentuan pada versi tertentu; target semua sitasi; imutabel bila versinya terbit. | 192 |
 | `corpus.regulatory_source` | Otoritas/portal asal dokumen (OJK, BI, JDIH). | 3 |
-| `corpus.relationship` | Silsilah antardokumen (mengubah/mencabut/merujuk) dengan sitasi penetap. | 5 |
-| `corpus.taxonomy_label` | Label taksonomi terkendali (tema, populasi) — saran aturan dikonfirmasi manusia. | 41 |
+| `corpus.relationship` | Silsilah antardokumen (mengubah/mencabut/merujuk) dengan sitasi penetap. IMPLEMENTS terkonfirmasi membentuk hierarchy (sumber = anak, target = induk). | 5 |
+| `corpus.taxonomy_label` | Label taksonomi terkendali (dimensi THEME, POPULATION, OBLIGATION_CHARACTER, MATERIALITY) — saran aturan dikonfirmasi manusia. | 41 |
 | `corpus.taxonomy_rule` | Aturan kata kunci → label taksonomi yang dikelola Administrator Sistem; dipakai untuk saran label. | 22 |
 | `corpus.version_withdrawal` | Permintaan tarik versi terbit (alasan wajib) dan keputusan Manajer; disetujui → versi WITHDRAWN. | 0 |
 | `platform.ai_call_log` | Setiap panggilan AI: templat+versi, model, prompt, respons mentah, validasi skema, grounding. | 55 |
@@ -440,6 +440,8 @@ Versi imutabel sebuah dokumen setelah PUBLISHED (trigger).
 | `origin_url` | text | tidak |  |  |
 | `canonical_text_ref` | text | tidak |  |  |
 | `effective_date` | date | tidak |  |  |
+| `end_date` | date | ya |  | Akhir masa berlaku. Lewat tanggal ini hanya memunculkan penanda; status tidak berubah. |
+| `effectivity_metadata` | jsonb | tidak |  | Default: `'{}'::jsonb`. Dasar, aturan, dan kutipan bukti; lihat effectivity.md. |
 | `state` | text | tidak |  | Status siklus hidup (kosakata tertutup, lihat CHECK). Default: `'PARSING'::text`. |
 | `is_partial` | boolean | tidak |  | Default: `false`. |
 | `extraction_method` | text | tidak |  | Default: `'TEXT_LAYER'::text`. |
@@ -518,7 +520,7 @@ Aturan (CHECK):
 
 ## `corpus.relationship`
 
-Silsilah antardokumen (mengubah/mencabut/merujuk) dengan sitasi penetap.
+Silsilah antardokumen (mengubah/mencabut/merujuk) dengan sitasi penetap. IMPLEMENTS terkonfirmasi membentuk hierarchy (sumber = anak, target = induk).
 
 | Kolom | Tipe | Null | Kunci | Keterangan |
 |---|---|---|---|---|
@@ -546,7 +548,7 @@ Aturan (CHECK):
 
 ## `corpus.taxonomy_label`
 
-Label taksonomi terkendali (tema, populasi) — saran aturan dikonfirmasi manusia.
+Label taksonomi terkendali (dimensi THEME, POPULATION, OBLIGATION_CHARACTER, MATERIALITY) — saran aturan dikonfirmasi manusia.
 
 | Kolom | Tipe | Null | Kunci | Keterangan |
 |---|---|---|---|---|

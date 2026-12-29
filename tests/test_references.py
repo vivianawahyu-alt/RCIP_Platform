@@ -120,7 +120,7 @@ def _pdf(number):
 
 def _run(client, monkeypatch, tmp_path, number):
     data = _pdf(number)
-    monkeypatch.setattr(autofetch, "_fetch", lambda url: data)
+    monkeypatch.setattr(autofetch, "_fetch", lambda url, allowed: data)
     watch = tmp_path / "watch.json"
     watch.write_text(json.dumps([{"download_url": "https://example.test/ref.pdf",
                                   "origin_url": "https://www.ojk.go.id/id/regulasi/uji"}]))
@@ -159,7 +159,7 @@ def test_autofetch_survives_detector_error(client, monkeypatch):
     number = f"{random.randint(1000, 999999)}/POJK.03/2026"
     data = _pdf(number)
     monkeypatch.setattr(autofetch, "detect_references", boom)
-    monkeypatch.setattr(autofetch, "_fetch", lambda url: data)
+    monkeypatch.setattr(autofetch, "_fetch", lambda url, allowed: data)
     from app.shared.database import SessionLocal
     session = SessionLocal()
     try:

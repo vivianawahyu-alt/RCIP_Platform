@@ -189,7 +189,12 @@ def _version_payload(db, dv: DocumentVersion, folder: Path, prev: dict) -> dict:
             (folder / "berkas").mkdir(parents=True, exist_ok=True)
             (folder / "berkas" / fname).write_bytes(raw)  # salinan berkas asli agar bisa diunduh di laptop lain
     prev_ids = {x["provision_key"]: x["id"] for x in prev.get("provisions", [])}
+    # kunci ditulis bila berisi, atau pernah tercatat (agar pengosongan ikut diteruskan) → berkas lama tidak berubah
+    effectivity = {k: value for k, value in (
+        ("end_date", dv.end_date.isoformat() if dv.end_date else None),
+        ("effectivity_metadata", dv.effectivity_metadata or {})) if value or k in prev}
     return {
+        **effectivity,
         # id & kunci berkas yang sudah tercatat dipertahankan → ekspor dari laptop mana pun menghasilkan isi sama
         "id": prev.get("id", str(dv.id)), "storage_key": prev.get("storage_key", dv.canonical_text_ref),
         "sha256": dv.sha256, "effective_date": str(dv.effective_date), "state": dv.state,
@@ -373,6 +378,14 @@ def _sync_audit(db, dv_id, v: dict, folder: Path, **extra) -> None:
           after={"from": folder.name, "sha256": v["sha256"], "updated_at": v["updated_at"], **extra})
 
 
+def _apply_effectivity(dv: DocumentVersion, v: dict) -> None:
+    """Berkas lama tanpa kunci effectivity tidak menghapus nilai yang sudah ada."""
+    if "end_date" in v:
+        dv.end_date = date.fromisoformat(v["end_date"]) if v["end_date"] else None
+    if "effectivity_metadata" in v:
+        dv.effectivity_metadata = v["effectivity_metadata"] or {}
+
+
 def _import_version(db, doc: Document, folder: Path, v: dict, local: dict, stats: dict) -> None:
     from app.corpus.router import _delete_draft_version
     dv = local.get(v["sha256"])
@@ -393,6 +406,10 @@ def _import_version(db, doc: Document, folder: Path, v: dict, local: dict, stats
         return
 
     if dv is None:  # ---- versi baru
+        if db.scalar(select(DocumentVersion.id).where(DocumentVersion.sha256 == v["sha256"],
+                                                      DocumentVersion.document_id != doc.id).limit(1)):
+            stats["peringatan"].append(f"{doc.canonical_number}: berkas yang sama juga ada di dokumen lain "
+                                       "→ tetap diimpor, mohon periksa duplikasi")
         next_no = (db.scalar(select(func.max(DocumentVersion.version_number))
                              .where(DocumentVersion.document_id == doc.id)) or 0) + 1
         key = v.get("storage_key") or f"korpus/{folder.name}/{v.get('file') or v['sha256']}"
@@ -404,6 +421,7 @@ def _import_version(db, doc: Document, folder: Path, v: dict, local: dict, stats
                              ocr_pages=v.get("ocr_pages") or [])
         if v.get("retrieved_at"):
             dv.retrieved_at = datetime.fromisoformat(v["retrieved_at"])
+        _apply_effectivity(dv, v)
         db.add(dv)
         db.flush()
         _write_provisions(db, doc, dv, v["provisions"])
@@ -442,6 +460,7 @@ def _import_version(db, doc: Document, folder: Path, v: dict, local: dict, stats
     _write_provisions(db, doc, dv, v["provisions"])
     dv.effective_date, dv.origin_url = date.fromisoformat(v["effective_date"]), v["origin_url"]
     dv.extraction_method, dv.ocr_pages = v.get("extraction_method") or dv.extraction_method, v.get("ocr_pages") or []
+    _apply_effectivity(dv, v)
     dv.state = v["state"]
     db.flush()
     _sync_audit(db, dv.id, v, folder)
@@ -548,20 +567,27 @@ def _import_document(db, folder: Path, stats: dict) -> None:
         )
     }
 
+    from app.corpus.review import DIMENSIONS, LABEL_STATES, RULE_DIMENSIONS, allowed_values
     for lb in meta.get("labels", []):
-        cur = have.get((lb["dimension"], lb["value"]))
+        dimension, value = lb.get("dimension"), lb.get("value")
+        # THEME/POPULATION diatur admin di tiap laptop (aturan tidak ikut disinkronkan), jadi nilainya tidak
+        # dibuang di sini; nilai di luar taksonomi lokal tetap tidak dapat dikonfirmasi.
+        if dimension not in DIMENSIONS or lb.get("state") not in LABEL_STATES or not value \
+                or (dimension not in RULE_DIMENSIONS and value not in allowed_values(db, dimension)):
+            stats["peringatan"].append(f"{number}: label taksonomi tidak valid dilewati ({dimension}: {value})")
+            continue
+        cur = have.get((dimension, value))
 
         if cur is None:
-            db.add(
-                TaxonomyLabel(
-                    document_id=doc.id,
-                    dimension=lb["dimension"],
-                    value=lb["value"],
-                    state=lb["state"],
-                    source=lb.get("source") or "RULE",
-                    reason=lb.get("reason"),
-                )
+            have[(dimension, value)] = added = TaxonomyLabel(
+                document_id=doc.id,
+                dimension=dimension,
+                value=value,
+                state=lb["state"],
+                source=lb.get("source") or "RULE",
+                reason=lb.get("reason"),
             )
+            db.add(added)
         elif lb["state"] == "CONFIRMED" and cur.state != "CONFIRMED":
             cur.state = "CONFIRMED"
 
@@ -661,8 +687,10 @@ def import_all() -> dict:
              "versi_diperbarui": 0, "versi_dihapus": 0, "peringatan": []}
     if not ROOT.exists():
         return stats
+    from app.corpus.services import lock_ingestion
     db = SessionLocal()
     try:
+        lock_ingestion(db)  # antre dengan unggah manual & autofetch sampai commit
         for folder in sorted(p for p in ROOT.iterdir() if (p / "dokumen.json").exists()):
             _import_document(db, folder, stats)
         db.commit()

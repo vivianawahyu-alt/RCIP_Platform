@@ -21,7 +21,7 @@ from app.compliance.common import get_or_404, require_text, sid
 from app.corpus import status_consequence
 from app.corpus.models import Document, Relationship, RelationshipChangeRequest
 from app.corpus.review import (COMPARE_TYPES, REL_CREATE, REL_LEGAL, REL_TYPES, REL_UPDATE, STATUS_APPROVE,
-                               _affected, _check_citation_from_source, _check_cycle,
+                               _affected, _check_citation_from_source, _check_cycle, _lock_hierarchy,
                                _check_duplicate, _cross_document_changeset, _lock_pair,
                                _validate_relationship_citation, _validate_relationship_target_status)
 from app.platform.governance import audit, enforce_maker_checker, record_approval
@@ -321,6 +321,9 @@ def approve_change_request(db: Session, user: AppUser, request_id) -> Relationsh
     req, r = _locked_request(db, request_id, {"PROPOSED"})
     enforce_maker_checker(user.id, req.maker_id, req.last_editor_id)
     _require_confirmed(r)
+    # urutan kunci sama dengan konfirmasi relasi (hierarchy dulu, lalu baris dokumen) agar tidak deadlock
+    if (req.proposed_values or {}).get("relation_type") == "IMPLEMENTS":
+        _lock_hierarchy(db)
     target = status_consequence.lock_target(db, r.target_document_id)  # status tidak boleh berubah di tengah jalan
     new = None
     if req.request_type == CORRECTION:  # validasi ulang terhadap data saat ini

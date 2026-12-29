@@ -253,6 +253,15 @@ def persist_segments(
     return len(grouped_segments)
 
 
+INGEST_LOCK_KEY = 0x52434950_0006
+
+
+def lock_ingestion(db: Session) -> None:
+    """Antrekan penulisan versi (unggah manual & autofetch) sampai commit/rollback, agar pemeriksaan SHA-256
+    dan penomoran versi tidak saling mendahului."""
+    db.execute(select(func.pg_advisory_xact_lock(INGEST_LOCK_KEY)))
+
+
 # Fungsi utama unggah dokumen: extract_text -> segment_text -> persist_segments.
 # Hasilnya versi baru berstatus SEGMENTED_DRAFT yang masih bisa dikoreksi analis.
 def ingest_version(db: Session, document: Document, filename: str, data: bytes, effective_date: date,
@@ -363,7 +372,7 @@ def auto_changeset(db: Session, dv: DocumentVersion) -> ChangeSet | None:
 
 # Resolusi sitasi: mengubah provision_version_id menjadi detail lengkap (nomor dokumen, pasal, versi, status, teks). 
 # Dipakai untuk memeriksa sitasi wajib dan menampilkan teks pasal saat sitasi diklik.
-def resolve_citations(db: Session, ids: list[str]) -> CitationResolveResponse:
+def resolve_citations(db: Session, ids: list[str], include_drafts: bool = True) -> CitationResolveResponse:
     valid: dict[str, uuid.UUID] = {}
     for s in ids:
         try:
@@ -377,6 +386,8 @@ def resolve_citations(db: Session, ids: list[str]) -> CitationResolveResponse:
                 .join(DocumentVersion, ProvisionVersion.document_version_id == DocumentVersion.id)
                 .join(Document, DocumentVersion.document_id == Document.id)
                 .where(ProvisionVersion.id.in_(list(valid.values()))))
+        if not include_drafts:  # tanpa hak baca Document Version: hanya versi yang pernah terbit
+            stmt = stmt.where(DocumentVersion.state.in_(("PUBLISHED", "WITHDRAWN")))
         rows = {str(r[0].id): r for r in db.execute(stmt).all()}
     resolved, unresolved = [], []
     for s in ids:

@@ -517,6 +517,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--anchor", type=date.fromisoformat, default=date.today(), help="Tanggal acuan 'hari ini' (YYYY-MM-DD)")
+    ap.add_argument("--if-empty", action="store_true", help="Lewati (bukan gagal) bila korpus sudah berisi")
     args = ap.parse_args()
     db = SessionLocal()
     try:
@@ -524,6 +525,9 @@ def main() -> None:
             log.warning("Data sintetis sudah ada; generator tidak dijalankan ulang (gunakan DB baru untuk generate ulang).")
             return
         if db.scalar(select(Document.id).limit(1)):
+            if args.if_empty:
+                log.warning("Korpus sudah berisi; generator dilewati.")
+                return
             raise SystemExit("Korpus tidak kosong (mis. sudah menjalankan seed.run). Generator butuh DB kosong hasil "
                              "'alembic upgrade head'. Lihat docs/synthetic_data.md bagian 'Menjalankan'.")
         stats = Gen(db, args.seed, args.anchor).run()

@@ -1,9 +1,10 @@
 """Pengambilan & pengolahan dokumen regulasi otomatis (scheduled job).
 
 Alur satu entri daftar pantau (data/autofetch_watchlist.json):
-  1. unduh berkas dari download_url (batas 30 MB, signature PDF dicek)
-  2. tolak duplikat byte-per-byte (sha256 sama dengan versi yang sudah ada)
-  3. cari sumber ACTIVE yang mengizinkan origin_url (aturan registri sumber FR-RKM-001)
+  1. cari sumber ACTIVE yang mengizinkan origin_url (aturan registri sumber FR-RKM-001)
+  2. unduh download_url lewat safe_fetch: https, setiap redirect di bawah sumber yang sama, anti-SSRF,
+     batas 30 MB, signature PDF dicek
+  3. tolak duplikat byte-per-byte (sha256 sama dengan versi yang sudah ada)
   4. ekstraksi teks (lapisan teks PDF; halaman pindaian lewat OCR Tesseract)
   5. identifikasi metadata aturan: nomor, jenis, judul, tanggal ditetapkan/diundangkan, tanggal berlaku
      - pola baku (selalu jalan) + LLM bila OPENAI_API_KEY diisi (hasil LLM dipakai hanya bila lolos validasi)
@@ -23,16 +24,15 @@ import sys
 from dataclasses import asdict
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 from uuid import uuid4
 
-import httpx
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.corpus import catalog, services
+from app.corpus import catalog, safe_fetch, services
 from app.corpus.effectivity import DATE as _DATE, extract_effectivity, to_date as _to_date
 from app.corpus.models import Document, DocumentVersion, RegulatorySource, TaxonomyLabel
 from app.corpus.references import detect_references
@@ -175,6 +175,8 @@ def validate(meta: Metadata, text: str) -> list[str]:
         v = getattr(meta, f)
         if v and not (date(1945, 1, 1) <= v <= date.today()):
             issues.append(f"WAJIB: {f} di luar rentang wajar")
+    if meta.end_date and meta.effective_date and meta.end_date < meta.effective_date:
+        issues.append("PERINGATAN: end_date lebih awal dari effective_date, tidak disimpan; periksa kutipannya")
     if meta.staged:
         issues.append("PERINGATAN: ada ketentuan berlaku bertahap/ditunda/dikecualikan; periksa kutipannya")
     return issues
@@ -212,29 +214,45 @@ def _references(text: str, meta: Metadata) -> list[dict]:
         return []
 
 
-def _fetch(url: str) -> bytes:
-    with httpx.Client(timeout=60, follow_redirects=True, headers={"User-Agent": "RCIP-capstone/1.0"}) as c:
-        r = c.get(url)
-        r.raise_for_status()
-        if len(r.content) > MAX_BYTES:
-            raise ValueError("berkas lebih dari 30 MB")
-        return r.content
+def _fetch(url: str, allowed: Callable[[str], bool]) -> bytes:
+    return safe_fetch.download(url, allowed, MAX_BYTES)
+
+
+def _outcome(db, action: str, result: dict, status: str, reason: str, source_id=None) -> dict:
+    """Catat entri yang tidak menghasilkan dokumen. Commit sekaligus melepas advisory lock."""
+    audit(db, None, action, "regulatory_source" if source_id else "autofetch", source_id,
+          after={"download_url": safe_fetch.redact(result["download_url"]),
+                 "origin_url": safe_fetch.redact(result["origin_url"]), "reason": reason})
+    db.commit()
+    return {**result, "status": status, "reason": reason}
+
+
+def _duplicate(db, digest: str) -> bool:
+    return db.scalar(select(DocumentVersion.id).where(DocumentVersion.sha256 == digest).limit(1)) is not None
 
 
 def process_entry(db, entry: dict) -> dict:
     url, origin = entry["download_url"], normalise_url(entry.get("origin_url") or entry["download_url"])
     result = {"download_url": url, "origin_url": origin}
-    data = _fetch(url)
-    if b"%PDF-" not in data[:1024]:
-        return {**result, "status": "SKIPPED", "reason": "bukan berkas PDF"}
-    digest = hashlib.sha256(data).hexdigest()
-    twin = db.scalar(select(DocumentVersion).where(DocumentVersion.sha256 == digest))
-    if twin:
-        return {**result, "status": "SKIPPED", "reason": "berkas sudah ada (sha256 sama)"}
-    source = next((s for s in db.scalars(select(RegulatorySource).where(RegulatorySource.status == "ACTIVE"))
+    # sumber diperiksa SEBELUM mengunduh: entri dari sumber tak terdaftar tidak pernah dihubungi
+    source = next((s for s in db.scalars(select(RegulatorySource).where(RegulatorySource.status == "ACTIVE")
+                                         .order_by(RegulatorySource.created_at, RegulatorySource.id))
                    if url_allowed(s, origin)), None)
     if not source:
-        return {**result, "status": "SKIPPED", "reason": "tidak ada sumber ACTIVE yang mengizinkan origin_url"}
+        return _outcome(db, "AUTOFETCH_SKIPPED", result, "SKIPPED", "tidak ada sumber ACTIVE yang mengizinkan origin_url")
+    try:
+        data = _fetch(url, lambda hop: url_allowed(source, hop))
+    except safe_fetch.BlockedDownload as e:
+        return _outcome(db, "AUTOFETCH_BLOCKED", result, "SKIPPED", str(e), source.id)
+    except safe_fetch.DownloadFailed as e:
+        return _outcome(db, "AUTOFETCH_FAILED", result, "FAILED", str(e), source.id)
+    if len(data) > MAX_BYTES:
+        return _outcome(db, "AUTOFETCH_BLOCKED", result, "SKIPPED", "berkas lebih dari 30 MB", source.id)
+    if b"%PDF-" not in data[:1024]:
+        return _outcome(db, "AUTOFETCH_SKIPPED", result, "SKIPPED", "bukan berkas PDF", source.id)
+    digest = hashlib.sha256(data).hexdigest()
+    if _duplicate(db, digest):  # pemeriksaan awal agar tidak membuang waktu OCR
+        return _outcome(db, "AUTOFETCH_SKIPPED", result, "SKIPPED", "berkas sudah ada (sha256 sama)", source.id)
 
     text = services.extract_text("dokumen.pdf", data).text
     from app.corpus.review import RULE_DIMENSIONS, allowed_values, suggest_labels
@@ -250,6 +268,12 @@ def process_entry(db, entry: dict) -> dict:
         db.commit()
         return {**result, "status": "NEEDS_MANUAL", "issues": issues, "metadata": meta.model_dump(mode="json"),
                 "references": references}
+
+    # Mulai di sini proses paralel (API, worker, scheduler) bergiliran sampai commit/rollback, sehingga
+    # pemeriksaan duplikat, pencocokan identitas, dan nomor versi tidak saling mendahului.
+    services.lock_ingestion(db)
+    if _duplicate(db, digest):
+        return _outcome(db, "AUTOFETCH_SKIPPED", result, "SKIPPED", "berkas sudah ada (sha256 sama)", source.id)
 
     year = catalog.extract_year(meta.canonical_number) or (meta.enacted_date.year if meta.enacted_date else None)
     doc, ambiguous = catalog.match_identity(db, meta.canonical_number, meta.instrument_type, meta.issuer, year)
@@ -274,12 +298,30 @@ def process_entry(db, entry: dict) -> dict:
     safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in doc.canonical_number)
     key = f"{safe}/{uuid4().hex}.pdf"
     now = datetime.now(timezone.utc)
-    dv, n = services.ingest_version(db, doc, "dokumen.pdf", data, meta.effective_date, origin, key, retrieved_at=now)
+    dv, n = services.ingest_version(
+        db, doc, "dokumen.pdf", data, meta.effective_date,
+        origin, key, retrieved_at=now
+    )
     dv.file_name = Path(url.split("?")[0]).name or "dokumen.pdf"
     dv.mime_type, dv.size_bytes = "application/pdf", len(data)
+    # Persist metadata effectivity hasil ekstraksi.
+    dv.end_date = meta.end_date if not meta.end_date or meta.end_date >= meta.effective_date else None
+    dv.effectivity_metadata = {
+        "effective_basis": meta.effective_basis,
+        "effective_rule": meta.effective_rule,
+        "effective_evidence": meta.effective_evidence,
+        "effective_date_proposed": (
+            meta.effective_date_proposed.isoformat()
+            if meta.effective_date_proposed else None
+        ),
+        "staged": meta.staged,
+        "transitional": meta.transitional,
+        "end_evidence": meta.end_evidence,
+        "revocation_dates": meta.revocation_dates,
+    }
     if not put_object(key, data, content_type="application/pdf"):
         db.rollback()
-        return {**result, "status": "FAILED", "reason": "penyimpanan berkas gagal"}
+        return _outcome(db, "AUTOFETCH_FAILED", result, "FAILED", "penyimpanan berkas gagal", source.id)
 
     labels = len(suggest_labels(db, doc)) if created else 0
     if llm:  # label LLM: hanya nilai dari taksonomi terkendali, status SUGGESTED (wajib dikonfirmasi)
@@ -301,23 +343,46 @@ def process_entry(db, entry: dict) -> dict:
             "version": dv.version_number, **report}
 
 
+def _load_watchlist() -> list:
+    if not WATCHLIST.exists():
+        return []
+    entries = json.loads(WATCHLIST.read_text(encoding="utf-8-sig"))  # -sig: toleran BOM dari editor Windows
+    if not isinstance(entries, list):
+        raise ValueError("daftar pantau harus berupa array JSON")
+    return entries
+
+
 def run(db, entries: Optional[list[dict]] = None) -> list[dict]:
     """Proses seluruh daftar pantau. Satu entri gagal tidak menghentikan entri lain."""
-    if entries is None:
-        entries = json.loads(WATCHLIST.read_text(encoding="utf-8")) if WATCHLIST.exists() else []
     out = []
-    for e in entries:
+    if entries is None:
         try:
+            entries = _load_watchlist()
+        except (OSError, ValueError) as ex:
+            entries = []
+            logger.error("daftar pantau tidak dapat dibaca: %s", type(ex).__name__)
+            out.append(_outcome(db, "AUTOFETCH_FAILED", {"download_url": "", "origin_url": ""}, "FAILED",
+                                "daftar pantau tidak dapat dibaca"))
+    for e in entries:
+        url = e.get("download_url") if isinstance(e, dict) else None
+        try:
+            if not isinstance(url, str) or not isinstance(e.get("origin_url") or "", str):
+                raise ValueError("entri daftar pantau wajib memuat download_url berupa teks")
             out.append(process_entry(db, e))
         except Exception as ex:  # noqa: BLE001
             db.rollback()
-            logger.exception("autofetch gagal untuk %s", e.get("download_url"))
-            out.append({"download_url": e.get("download_url"), "status": "FAILED", "reason": str(ex)[:300]})
+            # hanya jenis galat yang dicatat di log/audit: pesan dan traceback bisa memuat token pada URL
+            logger.error("autofetch gagal untuk %s: %s", safe_fetch.redact(url), type(ex).__name__)
+            reason = str(ex).replace(url, safe_fetch.redact(url)) if url and isinstance(url, str) else str(ex)
+            audit(db, None, "AUTOFETCH_FAILED", "autofetch", None,
+                  after={"download_url": safe_fetch.redact(url or ""), "reason": type(ex).__name__})
+            db.commit()
+            out.append({"download_url": url, "status": "FAILED", "reason": reason[:300]})
     audit(db, None, "AUTOFETCH_RUN", "autofetch", None,
           after={"failures": [{"url": r.get("download_url"), "reason": r.get("reason")}
                               for r in out if r["status"] == "FAILED"],
                  "at": datetime.now(timezone.utc).isoformat(),
-                 "summary": {s: sum(r["status"] == s for r in out) for s in {r["status"] for r in out}}})    
+                 "summary": {s: sum(r["status"] == s for r in out) for s in {r["status"] for r in out}}})
     db.commit()
     return out
 

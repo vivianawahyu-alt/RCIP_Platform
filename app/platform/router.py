@@ -21,6 +21,7 @@ from app.platform.permissions import require
 from app.shared import rbac_matrix as rbac
 from app.shared.database import get_db
 from app.shared.errors import AppError
+from app.shared.observability import current_correlation_id
 from app.shared.schemas import ResponseWrapper
 from app.shared.vocabularies import AppRole
 from app.shared.masking import mask_any
@@ -53,14 +54,14 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
         _failed[key] = recent
         count_event("login_failed")
         db.add(AuditEvent(actor_type="SYSTEM", action="LOGIN_FAILURE", object_type="auth",  # nama event sesuai FRD FR-GOV-001
-                          after_state={"username": body.username[:64]}, correlation_id=uuid.uuid4()))
+                          after_state={"username": body.username[:64]}, correlation_id=current_correlation_id()))
         db.commit()
         raise AppError(401, "BAD_CREDENTIALS", "Username atau password salah")
     _failed.pop(key, None)
     count_event("login_success")
     # FR-GOV-001 BR-2: login yang berhasil juga diaudit (bukan hanya yang gagal)
     db.add(AuditEvent(actor_type="USER", actor_id=user.id, action="LOGIN_SUCCESS", object_type="auth",
-                      object_id=user.id, correlation_id=uuid.uuid4()))
+                      object_id=user.id, correlation_id=current_correlation_id()))
     db.commit()
     roles = user.roles or [user.role]
     return ResponseWrapper(data={"access_token": create_token(user), "role": user.role, "roles": roles,
@@ -354,7 +355,7 @@ def audit_export(limit: int = 1000, object_type: Optional[str] = None, object_id
                     json.dumps(mask_any(r["before"]), ensure_ascii=False) if r["before"] else "",
                     json.dumps(mask_any(r["after"]), ensure_ascii=False) if r["after"] else "", r["correlation_id"]])
     db.add(AuditEvent(actor_type="USER", actor_id=user.id, action="AUDIT_EXPORTED", object_type="audit_event",
-                      after_state={"rows": len(rows)}, correlation_id=uuid.uuid4()))
+                      after_state={"rows": len(rows)}, correlation_id=current_correlation_id()))
     db.commit()
     return Response(content=buf.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": 'attachment; filename="rcip_audit_trail.csv"'})
@@ -391,7 +392,7 @@ def update_config(key: str, body: ConfigIn, db: Session = Depends(get_db),
     db.add(AuditEvent(actor_type="USER", actor_id=user.id, action="CONFIG_CHANGED", object_type="config",
                       before_state={"key": key, "value": before},
                       after_state={"key": key, "value": body.value, "justification": body.justification.strip()},
-                      correlation_id=uuid.uuid4()))
+                      correlation_id=current_correlation_id()))
     db.commit()
     return ResponseWrapper(data={"key": key, "value": body.value})
 

@@ -38,3 +38,68 @@ Durasi ±20 menit. Persiapan: database demo dari `python -m seed.generate --seed
 | Bisakah admin mengubah data lama? | Trigger DB menolak perubahan rekaman terbit/diterima; audit append-only |
 | Mengapa skor rendah? | Skor hanya menghitung kontrol yang asesmen terakhirnya *bersign-off* efektif; draf & "belum terbukti" tidak dihitung (DRR-04) |
 | Data dari mana? | Sintetis dan reproducible (`--seed 42`), tidak ada data pribadi/klien |
+
+## Skenario G7.2: cabut dan koreksi relasi (RA → LR → CM)
+
+Belum ada halaman UI untuk permintaan ini, jadi dijalankan lewat Swagger (`/docs`). Kontrak lengkap: [api.md](api.md).
+
+### Persiapan (database demo terpisah, bukan database utama)
+
+API yang dijalankan biasa menerapkan migrasi ke database di `.env`. Jalankan API demo dengan database lain (PowerShell, Postgres sudah menyala):
+
+```powershell
+docker compose stop api worker
+docker compose exec postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" createdb -U "$POSTGRES_USER" rcip_demo_g72'
+docker compose run --rm --no-deps -p 8000:8000 -e CORPUS_SYNC_AUTO=false --entrypoint sh api -c 'export DATABASE_URL="${DATABASE_URL%/*}/rcip_demo_g72"; alembic upgrade head && python -m seed.run && uvicorn app.main:app --host 0.0.0.0 --port 8000'
+```
+
+`CORPUS_SYNC_AUTO=false` mencegah dokumen demo terekspor ke `data/korpus`. Akun: `analyst`, `legal`, `manager`, `auditor`, `admin`; password = nama akun + `123`. Ganti akun di Swagger dengan `POST /api/v1/auth/login`, lalu **Authorize** memakai `access_token`.
+
+Buat dua pasang dokumen (T1 ← S1, T2 ← S2), masing-masing dengan nomor yang belum dipakai:
+
+1. `analyst`: `POST /api/v1/corpus/documents` `{"canonical_number": "901/POJK.03/2026", "title_id": "Target 1"}` (ulangi dengan 902, 903, 904 untuk S1, T2, S2).
+2. `analyst`: `POST /api/v1/corpus/documents/{id}/versions`, berkas TXT berisi `Pasal 1` dan satu kalimat yang berbeda tiap berkas; `effective_date` = hari ini, `origin_url` = `https://www.ojk.go.id/id/regulasi/uji`, `retrieved_at` = hari ini.
+3. `analyst`: `POST /api/v1/corpus/versions/{version_id}/publish`, lalu ambil `provision_version_id` dari `GET .../provisions`.
+4. `analyst`: `POST /api/v1/corpus/relationships` `{"source_document_id": S, "target_document_id": T, "relation_type": "AMENDS", "citing_provision_version_id": <pasal S>}`.
+5. `manager`: `POST /api/v1/corpus/relationships/{rid}/confirm`. Status T menjadi `AMENDED`. Sebut hasilnya R1 dan R2.
+
+Path pada tabel berikut berawalan `/api/v1/corpus`; `{id}` = permintaan.
+
+### A. Pencabutan R1 dengan revisi (disetujui)
+
+| # | Akun | Langkah | Hasil yang diharapkan |
+|---|---|---|---|
+| A1 | `analyst` | `POST /relationships/{R1}/change-requests`, header `Idempotency-Key: 11111111-1111-4111-8111-111111111111`, body `{"request_type":"RETRACTION","reason":"Relasi salah dokumen"}` | 200, `PROPOSED` |
+| A2 | `analyst` | Kirim ulang A1 persis sama | `id` yang sama, tidak ada permintaan ganda |
+| A3 | `legal` | `.../{id}/legal-note` `{"note":"Periksa pasal penutup"}` | tetap `PROPOSED` |
+| A4 | `legal` | `.../{id}/request-revision` `{"note":"Lengkapi alasan"}` | `REVISION_REQUESTED` |
+| A5 | `manager` | `.../{id}/approve` | 409 `REVISION_PENDING` |
+| A6 | `analyst` | `.../{id}/resubmit` `{"reason":"Pasal penutup tidak mengubah T1"}` | `PROPOSED` |
+| A7 | `analyst` | `.../{id}/approve` | 403 `FORBIDDEN` (RBAC) |
+| A8 | `manager` | `.../{id}/approve` | `APPROVED`; relasi `RETRACTED` |
+| A9 | `analyst` | `GET /documents/{T1}` | status kembali `IN_FORCE` |
+
+### B. Maker-checker dan penolakan pada R2
+
+| # | Akun | Langkah | Hasil yang diharapkan |
+|---|---|---|---|
+| B1 | `admin` | `POST /api/v1/admin/users` `{"username":"ra_cm","email":"ra_cm@demo.local","password":"DemoG72-pass123","roles":["REGULATORY_ANALYST","COMPLIANCE_MANAGER"],"justification":"Demo maker-checker"}` | akun dua peran dibuat |
+| B2 | `ra_cm` | Ajukan `RETRACTION` atas R2 (Idempotency-Key baru) | `PROPOSED` |
+| B3 | `ra_cm` | `.../{id}/approve` | 403 `SOD_VIOLATION` |
+| B4 | `manager` | `.../{id}/reject` `{"reason":"R2 benar, hanya jenisnya yang keliru"}` | `REJECTED`; R2 tetap `CONFIRMED`, T2 tetap `AMENDED` |
+
+### C. Koreksi R2 (disetujui)
+
+| # | Akun | Langkah | Hasil yang diharapkan |
+|---|---|---|---|
+| C1 | `analyst` | Ajukan atas R2 dengan key baru: `{"request_type":"CORRECTION","reason":"Seharusnya pencabutan","proposed_values":{"relation_type":"REVOKES"}}` | `PROPOSED` |
+| C2 | `manager` | `.../{id}/approve` | R2 `SUPERSEDED_BY_CORRECTION`, `result_relationship_id` terisi |
+| C3 | `analyst` | `GET /documents/{T2}` | status `REVOKED` |
+
+### D. Jejak audit (`auditor`)
+
+1. `GET /api/v1/audit?object_type=relationship_change_request&object_id={id A}`: `PROPOSED`, `LEGAL_NOTE`, `REVISION_REQUESTED`, `RESUBMITTED`, `APPROVED` (semua berawalan `RELATIONSHIP_CHANGE_`), masing-masing sekali.
+2. `GET /api/v1/audit?object_type=document&object_id={T1}`: ada `DOCUMENT_STATUS_CHANGED` menuju `IN_FORCE`.
+3. `GET /api/v1/compliance/auditor/governance-logs`: approval titik kendali 7 untuk A (`APPROVED`), B (`REJECTED`), dan C (`APPROVED`); pemutusnya `manager`.
+
+Setelah demo: hentikan API demo (Ctrl+C), lalu `docker compose start api worker` (ingat: start `api` menjalankan `alembic upgrade head` pada database utama; jangan lakukan sebelum migrasi 024 disetujui).

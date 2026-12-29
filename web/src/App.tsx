@@ -35,7 +35,7 @@ const MENU: { label: string; items: Item[] }[] = [
     { route: "regulasi", label: "Korpus & pasal", desc: "Dokumen, versi imutabel, dan teks pasal" },
     { route: "katalog", label: "Katalog peraturan", desc: "Telusuri seluruh peraturan" },
     { route: "sumber", label: "Sumber regulasi", desc: "Registri sumber & persetujuan penggunaan" },
-    { route: "monitoring", label: "Monitoring pengambilan", desc: "Riwayat job autofetch dan jalankan manual" },    
+    { route: "monitoring", label: "Monitoring pengambilan", desc: "Riwayat job autofetch dan jalankan manual" },
     { route: "perubahan", label: "Perubahan regulasi", desc: "Bandingkan versi, deteksi perubahan material" }] },
   { label: "Tanya regulasi", items: [{ route: "copilot", label: "Tanya regulasi", desc: "Jawaban bersitasi + antrean tinjauan" }] },
   { label: "Kepatuhan", items: [

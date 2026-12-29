@@ -9,9 +9,10 @@ TRD §8.3 menetapkan POST /sources/{id}/approve untuk Manajer Kepatuhan; persetu
 Administrator Sistem. Hak A diberikan pada kapabilitas registri khusus untuk alur persetujuan sumber.
 Dokumen hanya boleh didaftarkan & diunggah dari sumber ACTIVE (BR-RKM-001-4), dan URL asal setiap versi
 harus berada di bawah salah satu awalan URL yang diizinkan sumbernya."""
+import ipaddress
 from datetime import datetime, timezone
 from typing import Optional
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -41,7 +42,12 @@ STATUS_ADMIN = require("source_registry", "U", only=[AppRole.SYSTEM_ADMINISTRATO
 # ------------------------------------------------------------------------------------------------------
 def normalise_url(url: str) -> str:
     """Bentuk baku URL untuk dibandingkan: skema & host huruf kecil, tanpa fragmen, tanpa '/' di akhir."""
-    parts = urlsplit((url or "").strip())
+    try:
+        parts = urlsplit((url or "").strip())
+    except ValueError:
+        raise AppError(422, "INVALID_URL", "URL tidak valid", {"field": "url"}) from None
+    if "@" in parts.netloc:  # nilai URL sengaja tidak dikembalikan agar kredensial tidak ikut tercatat
+        raise AppError(422, "INVALID_URL", "URL tidak boleh memuat kredensial", {"field": "url"})
     if parts.scheme not in ("http", "https") or not parts.netloc:
         raise AppError(422, "INVALID_URL", "URL harus diawali http:// atau https:// dan memuat nama situs",
                        {"field": "url", "value": url})
@@ -49,9 +55,41 @@ def normalise_url(url: str) -> str:
     return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), path, parts.query, ""))
 
 
+def has_dot_segments(path: str) -> bool:
+    """Segmen '.'/'..' (termasuk bentuk %2e) dapat keluar dari awalan yang diizinkan."""
+    return any(seg in (".", "..") for seg in unquote(path).replace("\\", "/").split("/"))
+
+
+def host_problem(host: str) -> Optional[str]:
+    """Alasan sebuah nama host tidak layak menjadi sumber resmi; None bila layak."""
+    host = (host or "").lower().rstrip(".")
+    try:
+        ipaddress.ip_address(host)
+        return "alamat IP tidak diterima; gunakan nama domain resmi"
+    except ValueError:
+        pass
+    last = host.rsplit(".", 1)[-1]
+    if "." not in host or not any(c.isalpha() for c in last) or last.startswith("0x") \
+            or last in ("local", "localhost", "internal", "lan", "home", "arpa"):
+        return "nama host harus domain publik"
+    return None
+
+
+def require_public_urls(urls: list[str]) -> None:
+    for url in urls:
+        parts = urlsplit(url)
+        problem = host_problem(parts.hostname or "")
+        if not problem and has_dot_segments(parts.path):
+            problem = "path tidak boleh memuat segmen '.' atau '..'"
+        if problem:
+            raise AppError(422, "INVALID_SOURCE_URL", f"URL sumber ditolak: {problem}", {"field": "url", "value": url})
+
+
 def url_allowed(source: RegulatorySource, url: str) -> bool:
     """URL asal sah bila diawali salah satu awalan yang diizinkan sumber (atau base_url-nya)."""
     target = normalise_url(url)
+    if has_dot_segments(urlsplit(target).path):
+        return False
     prefixes = [normalise_url(p) for p in (source.url_allow_list or [])] or [normalise_url(source.base_url)]
     return any(target == p or target.startswith(p + "/") or target.startswith(p + "?") for p in prefixes)
 
@@ -143,6 +181,7 @@ def create_source(body: SourceIn, db: Session = Depends(get_db), user: AppUser =
             raise AppError(409, "DUPLICATE_SOURCE", f"Situs ini sudah terdaftar sebagai sumber '{s.name}'",
                            {"existing_source_id": str(s.id)})
     allow = [normalise_url(u) for u in body.url_allow_list if u.strip()] or [base]
+    require_public_urls([base, *allow])
     src = RegulatorySource(name=body.name.strip(), category=body.category.value, issuer_name=body.issuer_name.strip(),
                            base_url=base, url_allow_list=allow,
                            permitted_use_statement=(body.permitted_use_statement or "").strip() or None,
@@ -185,6 +224,7 @@ def decide_source(sid: str, body: Decision, db: Session = Depends(get_db), user:
         if not (src.permitted_use_statement or "").strip():  # BR-RKM-001-2
             raise AppError(422, "PERMITTED_USE_REQUIRED", "Pernyataan penggunaan yang diizinkan wajib diisi sebelum ACTIVE",
                            {"field": "permitted_use_statement"})
+        require_public_urls([src.base_url, *(src.url_allow_list or [])])  # juga untuk draf lama
         src.status, src.approved_by, src.approved_at = "ACTIVE", user.id, _now()
         action = "SOURCE_APPROVED"
     elif body.outcome == "REJECTED":

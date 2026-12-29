@@ -6,6 +6,7 @@ from sqlalchemy import distinct, exists, func, or_, select, text
 from sqlalchemy.orm import Session
 from app.shared.storage import object_exists
 
+from app.corpus.effectivity import expiry_fields
 from app.corpus.models import (Document, DocumentVersion, Provision, ProvisionVersion, RegulatorySource, Relationship,
                                TaxonomyLabel)
 # ---------------------------------------------------------------- normalisasi input
@@ -53,6 +54,9 @@ def number_anomaly(number: str | None, instrument_type: str | None) -> bool:
 _PREFIX = re.compile(r"^(UU|PP|POJK|SEOJK|PBI|PADG|PADK|PDK)\s+(?=\d)", re.I)
 
 
+_NOMOR_SEBELUM_GARIS_MIRING = re.compile(r"^(?:no\.?|nomor)\s*(?=\d+[a-z]?/)")
+
+
 def number_key(raw: str | None) -> str:
     """Kunci pembanding nomor (FR-RKM-008 c): 'POJK 4/POJK.05/2021' dan '4/pojk.05/2021' dianggap sama.
     Awalan jenis instrumen di depan angka dibuang bila jenis itu juga tertulis di dalam nomor."""
@@ -60,7 +64,8 @@ def number_key(raw: str | None) -> str:
     m = _PREFIX.match(n)
     if m and m.group(1).lower() in n[m.end():]:
         n = n[m.end():]
-    return n
+    # 'Nomor 1/POJK.03/2026' dan '1/POJK.03/2026' adalah identitas yang sama
+    return _NOMOR_SEBELUM_GARIS_MIRING.sub("", n)
 
 
 # ---------------------------------------------------------------- identitas dokumen (jenis + nomor + tahun)
@@ -158,7 +163,8 @@ def _like(term: str) -> str:
 # ---------------------------------------------------------------- pencarian pasal berfilter
 def search_provisions(db: Session, q: str, limit: int = 10, *, instrument_type: str | None = None,
                       status: str | None = None, year: int | None = None, issuer: str | None = None,
-                      as_of: date | None = None) -> list[dict]:
+                      as_of: date | None = None, theme: list[str] | None = None,
+                      population: list[str] | None = None, label_state: str | None = None) -> list[dict]:
     """Hanya pasal dari versi TERBIT. as_of = hanya versi yang berlaku pada tanggal itu."""
     where = ["dv.state = 'PUBLISHED'", "pv.text_search @@ plainto_tsquery('indonesian', :q)"]
     params: dict = {"q": q, "n": limit}
@@ -174,13 +180,27 @@ def search_provisions(db: Session, q: str, limit: int = 10, *, instrument_type: 
     if issuer:
         where.append("d.issuer = :issuer")
         params["issuer"] = issuer
+    for key, dimension, values in (("themes", "THEME", theme), ("populations", "POPULATION", population),
+                                   ("any_state", None, None)):
+        if values:
+            clause = f"lb.dimension = '{dimension}' AND lb.value = ANY(:{key})"
+            params[key] = list(values)
+        elif dimension is None and label_state and not (theme or population):
+            clause = "TRUE"
+        else:
+            continue
+        state = "lb.state <> 'REMOVED'"
+        if label_state:
+            state, params["label_state"] = "lb.state = :label_state", label_state
+        where.append(f"EXISTS (SELECT 1 FROM corpus.taxonomy_label lb WHERE lb.document_id = d.id "
+                     f"AND {state} AND {clause})")
     if as_of:
         where.append("""dv.effective_date = (SELECT max(x.effective_date) FROM corpus.document_version x
                         WHERE x.document_id = d.id AND x.state = 'PUBLISHED' AND x.effective_date <= :as_of)""")
         params["as_of"] = as_of
     rows = db.execute(text(f"""
         SELECT pv.id, pv.text, p.number_label, d.id AS document_id, d.canonical_number, d.title_id,
-               d.instrument_type, d.status, d.year, dv.version_number, dv.effective_date,
+               d.instrument_type, d.status, d.year, dv.version_number, dv.effective_date, dv.end_date,
                ts_rank(pv.text_search, plainto_tsquery('indonesian', :q)) AS rank,
                ts_headline('indonesian', pv.text, plainto_tsquery('indonesian', :q),
                            'StartSel="[[", StopSel="]]", MaxWords=45, MinWords=20') AS snippet
@@ -194,11 +214,18 @@ def search_provisions(db: Session, q: str, limit: int = 10, *, instrument_type: 
              "document_id": str(r.document_id), "canonical_number": r.canonical_number, "title_id": r.title_id,
              "instrument_type": r.instrument_type, "status": r.status, "year": r.year,
              "version_number": r.version_number, "effective_date": str(r.effective_date),
+             **expiry_fields(r.end_date),
              "rank": float(r.rank)} for r in rows]
 
 
 # ---------------------------------------------------------------- katalog peraturan
-def _doc_filter(stmt, q, instrument_type, status, year, issuer, label):
+def _has_label(label_state, *conditions):
+    state = TaxonomyLabel.state == label_state if label_state else TaxonomyLabel.state != "REMOVED"
+    return exists().where(TaxonomyLabel.document_id == Document.id, state, *conditions)
+
+
+def _doc_filter(stmt, q, instrument_type, status, year, issuer, label, theme=None, population=None,
+                label_state=None):
     for term in (q or "").split():
         pat = _like(term)
         stmt = stmt.where(or_(Document.canonical_number.ilike(pat, escape="\\"),
@@ -212,16 +239,25 @@ def _doc_filter(stmt, q, instrument_type, status, year, issuer, label):
     if issuer:
         stmt = stmt.where(Document.issuer == issuer)
     if label:
-        stmt = stmt.where(exists().where(TaxonomyLabel.document_id == Document.id, TaxonomyLabel.value == label,
-                                         TaxonomyLabel.state != "REMOVED"))
+        stmt = stmt.where(_has_label(label_state, TaxonomyLabel.value == label))
+    # dalam satu dimensi: salah satu nilai (OR); antar filter: semuanya harus terpenuhi (AND)
+    for dimension, values in (("THEME", theme), ("POPULATION", population)):
+        if values:
+            stmt = stmt.where(_has_label(label_state, TaxonomyLabel.dimension == dimension,
+                                         TaxonomyLabel.value.in_(values)))
+    if label_state and not (label or theme or population):
+        stmt = stmt.where(_has_label(label_state))
     return stmt
 
 
 def search_documents(db: Session, q: str | None = None, *, instrument_type: str | None = None,
                      status: str | None = None, year: int | None = None, issuer: str | None = None,
-                     label: str | None = None, sort: str = "newest", limit: int = 20, offset: int = 0) -> dict:
+                     label: str | None = None, sort: str = "newest", limit: int = 20, offset: int = 0,
+                     theme: list[str] | None = None, population: list[str] | None = None,
+                     label_state: str | None = None) -> dict:
     """Cari peraturan lewat nomor/judul (setiap kata harus cocok) + filter. Mengembalikan {total, items}."""
-    base = _doc_filter(select(Document), q, instrument_type, status, year, issuer, label)
+    base = _doc_filter(select(Document), q, instrument_type, status, year, issuer, label,
+                       theme, population, label_state)
     total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
     if sort == "oldest":
         order = (Document.year.asc().nulls_last(), Document.canonical_number)
@@ -244,7 +280,11 @@ def search_documents(db: Session, q: str | None = None, *, instrument_type: str 
     for d in docs:
         vs = versions.get(d.id, [])
         pub = [v for v in vs if v.state == "PUBLISHED"]
+        # penanda dokumen mengikuti versi terbit yang berlaku hari ini (aturan sama dengan tampilan per tanggal)
+        current = max((v for v in pub if v.effective_date <= date.today()),
+                      key=lambda v: (v.effective_date, v.version_number), default=None)
         items.append({
+            **expiry_fields(current.end_date if current else None),
             "id": str(d.id), "canonical_number": d.canonical_number, "number_display": normalise_number(d.canonical_number),
             "title_id": normalise_title(d.title_id), "instrument_type": d.instrument_type, "issuer": d.issuer,
             "status": d.status, "year": d.year, "enacted_date": str(d.enacted_date) if d.enacted_date else None,
@@ -287,10 +327,60 @@ def provisions_as_of(db: Session, doc: Document, as_of: date) -> dict:
                       .where(ProvisionVersion.document_version_id == dv.id)
                       .order_by(ProvisionVersion.sequence)).all()
     return {"as_of": str(as_of),
-            "version": {"id": str(dv.id), "version_number": dv.version_number, "effective_date": str(dv.effective_date)},
+            "version": {"id": str(dv.id), "version_number": dv.version_number, "effective_date": str(dv.effective_date),
+                        **expiry_fields(dv.end_date)},
             "later_version": str(later) if later else None, "earliest_effective_date": None,
             "provisions": [{"provision_version_id": str(pv.id), "number_label": p.number_label,
                             "path": p.hierarchical_path, "text": pv.text} for pv, p in rows]}
+
+
+# ---------------------------------------------------------------- hierarchy induk-anak
+HIERARCHY_TYPE = "IMPLEMENTS"  # sumber melaksanakan target: sumber = anak (pelaksana), target = induk
+
+
+def document_hierarchy(db: Session, doc: Document, max_depth: int = 10) -> dict:
+    """Induk dan anak (banyak-ke-banyak) dari relasi IMPLEMENTS yang CONFIRMED. depth = jarak terpendek."""
+    edges: dict = {}
+
+    def walk(here, there) -> tuple[dict, bool]:
+        depth, frontier = {doc.id: 0}, [doc.id]
+        for level in range(1, max_depth + 2):  # satu tingkat ekstra hanya untuk mengetahui ada yang terpotong
+            if not frontier:
+                break
+            rows = db.scalars(select(Relationship).where(
+                here.in_(frontier), Relationship.relation_type == HIERARCHY_TYPE, Relationship.state == "CONFIRMED")
+                .order_by(Relationship.created_at, Relationship.id)).all()
+            frontier = []
+            for r in rows:
+                other = getattr(r, there.key)
+                if level > max_depth:
+                    if other not in depth:
+                        return depth, True
+                    continue
+                edges.setdefault((r.target_document_id, r.source_document_id), {})[r.id] = r
+                if other not in depth:
+                    depth[other] = level
+                    frontier.append(other)
+        return depth, False
+
+    up, cut_up = walk(Relationship.source_document_id, Relationship.target_document_id)
+    down, cut_down = walk(Relationship.target_document_id, Relationship.source_document_id)
+    found = {d.id: d for d in db.scalars(select(Document).where(Document.id.in_(set(up) | set(down))))}
+
+    def summary(d: Document) -> dict:
+        return {"id": str(d.id), "canonical_number": normalise_number(d.canonical_number),
+                "title_id": normalise_title(d.title_id), "instrument_type": d.instrument_type, "status": d.status}
+
+    def nodes(depth: dict) -> list[dict]:
+        rows = [{**summary(found[i]), "depth": n} for i, n in depth.items() if i != doc.id]
+        return sorted(rows, key=lambda x: (x["depth"], x["canonical_number"]))
+
+    return {"document": summary(doc), "ancestors": nodes(up), "descendants": nodes(down),
+            "edges": [{"parent_document_id": str(p), "child_document_id": str(c),
+                       "relationships": [{"id": str(r.id), "citing_provision_version_id":
+                                          str(r.citing_provision_version_id) if r.citing_provision_version_id else None}
+                                         for r in rels.values()]} for (p, c), rels in edges.items()],
+            "truncated": cut_up or cut_down}
 
 
 # detail peraturan + relasi
@@ -299,9 +389,12 @@ REL_OUT = {"AMENDS": "mengubah", "REVOKES": "mencabut", "PARTIALLY_REVOKES": "me
 REL_IN = {"AMENDS": "diubah oleh", "REVOKES": "dicabut oleh", "PARTIALLY_REVOKES": "dicabut sebagian oleh",
           "SUPERSEDES": "digantikan oleh", "REFERS_TO": "dikutip oleh", "IMPLEMENTS": "dilaksanakan oleh"}
 
-def document_detail(db: Session, doc: Document) -> dict:
+def document_detail(db: Session, doc: Document, include_drafts: bool = False,
+                    include_unconfirmed_relations: bool = False) -> dict:
     vs = db.scalars(select(DocumentVersion).where(DocumentVersion.document_id == doc.id)
                     .order_by(DocumentVersion.version_number)).all()
+    if not include_drafts:
+        vs = [v for v in vs if v.state in ("PUBLISHED", "WITHDRAWN")]
     counts = dict(db.execute(select(ProvisionVersion.document_version_id, func.count())
                              .where(ProvisionVersion.document_version_id.in_([v.id for v in vs]))
                              .group_by(ProvisionVersion.document_version_id)).all()) if vs else {}
@@ -310,6 +403,8 @@ def document_detail(db: Session, doc: Document) -> dict:
     rels = db.scalars(select(Relationship).where(or_(Relationship.source_document_id == doc.id,
                                                      Relationship.target_document_id == doc.id))
                       .order_by(Relationship.created_at.desc())).all()
+    if not include_unconfirmed_relations:
+        rels = [r for r in rels if r.state == "CONFIRMED"]
     other_ids = {r.target_document_id if r.source_document_id == doc.id else r.source_document_id for r in rels}
     others = {d.id: d for d in db.scalars(select(Document).where(Document.id.in_(other_ids)))} if other_ids else {}
     relations = []
@@ -333,6 +428,7 @@ def document_detail(db: Session, doc: Document) -> dict:
                    if (src := db.get(RegulatorySource, doc.source_id)) else None),
         "versions": [{"id": str(v.id), "version_number": v.version_number, "state": v.state,
                       "effective_date": str(v.effective_date), "extraction_method": v.extraction_method,
+                      **expiry_fields(v.end_date), "effectivity_metadata": v.effectivity_metadata or {},
                       "provision_count": counts.get(v.id, 0), "origin_url": v.origin_url, "file_name": v.file_name,
                       "size_bytes": v.size_bytes, "has_file": object_exists(v.canonical_text_ref)} for v in vs],
         "relations": relations,

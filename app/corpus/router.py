@@ -5,18 +5,20 @@ from urllib.parse import quote
 import hashlib
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from pydantic import BaseModel
 import uuid  # untuk object_id audit dokumen/versi yang dihapus
 
 from datetime import date, datetime, time, timezone
 from sqlalchemy import func, select  # func.count() untuk menghitung rujukan
-from sqlalchemy.exc import DBAPIError  # menangkap penolakan foreign key / trigger DB
+from sqlalchemy.exc import DBAPIError, IntegrityError  # menangkap penolakan foreign key / trigger DB
 from sqlalchemy.orm import Session
 from pathlib import Path
 from uuid import uuid4
 
 from app.corpus import services
+from app.corpus.effectivity import expiry_fields
 from app.corpus.models import (Change, ChangeSet, Document, DocumentVersion, Provision, ProvisionVersion, RegulatorySource,
                                TaxonomyLabel, VersionWithdrawal)
 from app.corpus.status_provenance import record_document_status_change
@@ -62,8 +64,14 @@ class DocumentUpdate(BaseModel):
     gazette_ref: Optional[str] = None
 
 
+
 class VersionUpdate(BaseModel):
-    effective_date: date
+    effective_date: Optional[date] = None
+    end_date: Optional[date] = None
+    effective_evidence: Optional[str] = None
+    end_evidence: Optional[str] = None
+    reason: Optional[str] = None
+
 
 
 def _check_year(year: Optional[int]) -> None:
@@ -108,9 +116,23 @@ def _share(db: Session, doc_id=None) -> None:
 
 
 @router.post("/api/v1/citations/resolve", response_model=ResponseWrapper[CitationResolveResponse])
-def resolve(payload: CitationResolveRequest, db: Session = Depends(get_db), _: AppUser = Depends(current_user)):
-    """KONTRAK ANTAR-MODUL (dibekukan Minggu 4)."""
-    return ResponseWrapper(data=services.resolve_citations(db, payload.provision_version_ids))
+def resolve(payload: CitationResolveRequest, db: Session = Depends(get_db),
+            user: AppUser = Depends(require("corpus_search", "R"))):
+    """KONTRAK ANTAR-MODUL (dibekukan Minggu 4). Pasal dari versi draf hanya untuk peran yang berhak membaca
+    Document Version; bagi peran lain ID tersebut masuk `unresolved` (tidak membocorkan keberadaannya)."""
+    return ResponseWrapper(data=services.resolve_citations(
+        db, payload.provision_version_ids, include_drafts=allows(user, "document_version", "R")))
+
+
+def _flush_document(db: Session) -> None:
+    """Indeks unik adalah penentu akhir bila dua permintaan bersamaan; error lain tetap diteruskan."""
+    try:
+        db.flush()
+    except IntegrityError as e:
+        if e.orig.diag.constraint_name != "uq_document_number_type":
+            raise
+        db.rollback()
+        raise AppError(409, "DUPLICATE", "Nomor regulasi sudah terdaftar")
 
 
 @router.post("/api/v1/corpus/documents", response_model=ResponseWrapper[dict])
@@ -138,7 +160,7 @@ def create_document(body: DocumentCreate, db: Session = Depends(get_db),
                    enacted_date=body.enacted_date, promulgated_date=body.promulgated_date,
                    gazette_ref=(body.gazette_ref or "").strip() or None)
     db.add(doc)
-    db.flush()
+    _flush_document(db)
     from app.corpus.review import suggest_labels
     suggest_labels(db, doc)
     audit(db, user.id, "DOCUMENT_CREATED", "document", doc.id, after={"source": src.name})
@@ -178,7 +200,7 @@ def list_documents(db: Session = Depends(get_db),
                     "status_changed_at": d.status_changed_at.isoformat() if d.status_changed_at else None,
                     "source": {"id": str(src.id), "name": src.name, "status": src.status} if src else None,
                     "versions": [{"id": str(v.id), "version_number": v.version_number, "state": v.state,
-                                  "effective_date": str(v.effective_date),
+                                  "effective_date": str(v.effective_date), **expiry_fields(v.end_date),
                                   # cara teks versi diperoleh → UI menampilkan "teks via OCR"
                                   "extraction_method": v.extraction_method,
                                   # provenans (FR-RKM-002): asal & berkas aslinya
@@ -256,6 +278,8 @@ async def upload_version(
 
     # 4b. FR-RKM-002: berkas yang identik byte-per-byte sudah ada di korpus → tolak sebagai duplikat
     digest = hashlib.sha256(data).hexdigest()
+    # menunggu kunci di threadpool agar event loop tidak terblokir (route ini async)
+    await run_in_threadpool(services.lock_ingestion, db)
     twin = db.execute(select(DocumentVersion, Document).join(Document, Document.id == DocumentVersion.document_id)
                       .where(DocumentVersion.sha256 == digest)).first()
     if twin:
@@ -396,7 +420,8 @@ def update_document(doc_id: str, body: DocumentUpdate, db: Session = Depends(get
                             "existing_title": twin.title_id})
     for k, v in changes.items():
         setattr(doc, k, v)
-        after = _doc_snapshot(doc)
+    _flush_document(db)
+    after = _doc_snapshot(doc)
     if after == before:
         return ResponseWrapper(data={"id": str(doc.id), "changed": False})
     audit(db, user.id, "DOCUMENT_UPDATED", "document", doc.id, before=before, after=after)
@@ -487,22 +512,30 @@ def publish(version_id: str, db: Session = Depends(get_db),
 @router.get("/api/v1/corpus/search", response_model=ResponseWrapper[list])
 def search(q: str, limit: int = Query(10, ge=1, le=50), instrument_type: Optional[str] = None,
            status: Optional[str] = None, year: Optional[int] = Query(None, ge=1945, le=2100),
-           issuer: Optional[str] = None, as_of: Optional[date] = None, db: Session = Depends(get_db),
+           issuer: Optional[str] = None, as_of: Optional[date] = None,
+           theme: Optional[list[str]] = Query(None), population: Optional[list[str]] = Query(None),
+           label_state: Optional[str] = Query(None, pattern="^(SUGGESTED|CONFIRMED)$"),
+           db: Session = Depends(get_db),
            _: AppUser = Depends(require("corpus_search", "R"))):  # Pencarian korpus: semua peran
     return ResponseWrapper(data=catalog.search_provisions(db, q, limit, instrument_type=instrument_type or None,
                                                           status=status or None, year=year, issuer=issuer or None,
-                                                          as_of=as_of))
+                                                          as_of=as_of, theme=theme, population=population,
+                                                          label_state=label_state))
 
 
 @router.get("/api/v1/corpus/catalog", response_model=ResponseWrapper[dict])
 def catalog_search(q: Optional[str] = None, instrument_type: Optional[str] = None, status: Optional[str] = None,
                    year: Optional[int] = Query(None, ge=1945, le=2100), issuer: Optional[str] = None,
                    label: Optional[str] = None, sort: str = Query("newest", pattern="^(newest|oldest|title)$"),
-                   limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0), db: Session = Depends(get_db),
+                   limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0),
+                   theme: Optional[list[str]] = Query(None), population: Optional[list[str]] = Query(None),
+                   label_state: Optional[str] = Query(None, pattern="^(SUGGESTED|CONFIRMED)$"),
+                   db: Session = Depends(get_db),
                    _: AppUser = Depends(require("corpus_search", "R"))):
     return ResponseWrapper(data=catalog.search_documents(
         db, q, instrument_type=instrument_type or None, status=status or None, year=year, issuer=issuer or None,
-        label=label or None, sort=sort, limit=limit, offset=offset))
+        label=label or None, sort=sort, limit=limit, offset=offset,
+        theme=theme, population=population, label_state=label_state))
 
 
 @router.get("/api/v1/corpus/facets", response_model=ResponseWrapper[dict])
@@ -511,8 +544,10 @@ def catalog_facets(db: Session = Depends(get_db), _: AppUser = Depends(require("
 
 
 @router.get("/api/v1/corpus/documents/{doc_id}", response_model=ResponseWrapper[dict])
-def get_document(doc_id: str, db: Session = Depends(get_db), _: AppUser = Depends(require("corpus_search", "R"))):
-    return ResponseWrapper(data=catalog.document_detail(db, _get(db, Document, doc_id)))
+def get_document(doc_id: str, db: Session = Depends(get_db), user: AppUser = Depends(require("corpus_search", "R"))):
+    return ResponseWrapper(data=catalog.document_detail(
+        db, _get(db, Document, doc_id), include_drafts=allows(user, "document_version", "R"),
+        include_unconfirmed_relations=allows(user, "relationship", "R")))
 
 
 @router.get("/api/v1/corpus/documents/{doc_id}/as-of", response_model=ResponseWrapper[dict])
@@ -521,22 +556,142 @@ def document_as_of(doc_id: str, as_of: date, db: Session = Depends(get_db),
     return ResponseWrapper(data=catalog.provisions_as_of(db, _get(db, Document, doc_id), as_of))
 
 
+
+@router.get("/api/v1/corpus/documents/{doc_id}/hierarchy", response_model=ResponseWrapper[dict])
+def document_hierarchy(doc_id: str, max_depth: int = Query(10, ge=1, le=20), db: Session = Depends(get_db),
+                       _: AppUser = Depends(require("corpus_search", "R"))):
+    """Hierarchy induk-anak: relasi IMPLEMENTS terkonfirmasi (ancestors = induk, descendants = pelaksana).
+
+    Satu peraturan boleh punya beberapa induk. Relasi dikelola lewat /relationships. Lihat docs/hierarchy.md.
+    """
+    return ResponseWrapper(data=catalog.document_hierarchy(db, _get(db, Document, doc_id), max_depth))
+
+
 @router.patch("/api/v1/corpus/versions/{version_id}", response_model=ResponseWrapper[dict])
-def update_version(version_id: str, body: VersionUpdate, db: Session = Depends(get_db),
-                   user: AppUser = Depends(require("ingestion", "X"))):  # sama dengan hak unggah versi
-    """Perbaiki tanggal berlaku versi yang MASIH DRAF. Versi terbit imutabel: tarik lalu unggah ulang."""
+def update_version(
+    version_id: str,
+    body: VersionUpdate,
+    db: Session = Depends(get_db),
+    user: AppUser = Depends(require("ingestion", "X")),
+):
+    """Perbaiki metadata effectivity versi yang masih draf; perubahan nyata wajib beralasan dan diaudit.
+
+    Field: effective_date, end_date (null = kosongkan), effective_evidence, end_evidence, reason. Update bersifat
+    parsial. end_date tidak boleh lebih awal dari effective_date. Versi terbit/ditarik ditolak (409 VERSION_FROZEN).
+    Melewati end_date hanya memunculkan penanda is_expired; status resmi tidak diubah. Lihat docs/effectivity.md.
+    """
     dv = _get(db, DocumentVersion, version_id)
-    if dv.state not in (VersionState.SEGMENTED_DRAFT.value, VersionState.UNDER_CORRECTION.value):
-        raise AppError(409, "VERSION_FROZEN", f"Versi berstatus {dv.state}; hanya versi draf yang tanggalnya dapat diubah. "
-                       "Untuk versi terbit: tarik versi lalu unggah ulang.")
-    if dv.effective_date != body.effective_date:
-        before = dv.effective_date
-        dv.effective_date = body.effective_date
-        audit(db, user.id, "VERSION_DATE_CHANGED", "document_version", dv.id,
-              before={"effective_date": str(before)}, after={"effective_date": str(body.effective_date)})
+
+    if dv.state not in (
+        VersionState.SEGMENTED_DRAFT.value,
+        VersionState.UNDER_CORRECTION.value,
+    ):
+        raise AppError(
+            409,
+            "VERSION_FROZEN",
+            "Versi terbit tidak dapat diubah; tarik lalu unggah ulang.",
+        )
+
+    supplied = body.model_fields_set & {
+        "effective_date",
+        "end_date",
+        "effective_evidence",
+        "end_evidence",
+    }
+
+    if not supplied:
+        raise AppError(
+            422,
+            "VALIDATION_ERROR",
+            "Minimal satu field metadata effectivity harus dikirim.",
+        )
+
+    new_effective_date = (
+        body.effective_date
+        if "effective_date" in body.model_fields_set
+        else dv.effective_date
+    )
+    new_end_date = (
+        body.end_date
+        if "end_date" in body.model_fields_set
+        else dv.end_date
+    )
+
+    if new_effective_date is None:
+        raise AppError(
+            422,
+            "EFFECTIVE_DATE_REQUIRED",
+            "Tanggal mulai berlaku wajib diisi.",
+        )
+
+    if new_end_date is not None and new_end_date < new_effective_date:
+        raise AppError(
+            422,
+            "INVALID_EFFECTIVITY_RANGE",
+            "Tanggal akhir berlaku tidak boleh lebih awal dari tanggal mulai berlaku.",
+        )
+
+    metadata = dict(dv.effectivity_metadata or {})
+
+    for key in ("effective_evidence", "end_evidence"):
+        if key in body.model_fields_set:
+            value = (getattr(body, key) or "").strip() or None
+            if value != metadata.get(key):  # mengosongkan yang memang kosong bukan perubahan
+                metadata[key] = value
+
+    before = {
+        "effective_date": str(dv.effective_date),
+        "end_date": str(dv.end_date) if dv.end_date else None,
+        "effectivity_metadata": dict(dv.effectivity_metadata or {}),
+    }
+
+    after = {
+        "effective_date": str(new_effective_date),
+        "end_date": str(new_end_date) if new_end_date else None,
+        "effectivity_metadata": metadata,
+    }
+
+    changed = (
+        before["effective_date"] != after["effective_date"]
+        or before["end_date"] != after["end_date"]
+        or before["effectivity_metadata"] != after["effectivity_metadata"]
+    )
+
+    if changed:
+        reason = (body.reason or "").strip()
+        if not reason:
+            raise AppError(
+                422,
+                "CHANGE_REASON_REQUIRED",
+                "Alasan perubahan metadata wajib diisi.",
+            )
+
+        dv.effective_date = new_effective_date
+        dv.end_date = new_end_date
+        dv.effectivity_metadata = metadata
+
+        audit(
+            db,
+            user.id,
+            "VERSION_EFFECTIVITY_CHANGED",
+            "document_version",
+            dv.id,
+            before=before,
+            after={**after, "reason": reason},
+        )
+
         db.commit()
         _share(db, dv.document_id)
-    return ResponseWrapper(data={"version_id": str(dv.id), "effective_date": str(dv.effective_date)})
+
+    return ResponseWrapper(
+        data={
+            "version_id": str(dv.id),
+            "effective_date": str(dv.effective_date),
+            "end_date": str(dv.end_date) if dv.end_date else None,
+            "effectivity_metadata": dv.effectivity_metadata or {},
+        }
+    )
+
 
 class OriginUrlIn(BaseModel):
     origin_url: str
