@@ -45,6 +45,10 @@ export function Kewajiban({ ctx }: { ctx: Ctx }) {
       {o.state === "REVIEW_REQUIRED" && <div className="notice error" style={{ marginTop: 8 }}><span>Pasal sumber berubah secara material. Kewajiban tetap tercatat sampai ditinjau ulang; buka kembali untuk memvalidasi terhadap versi terbaru.</span></div>}
       {o.reopen_reason && o.state !== "ACTIVE" && <p className="small">Dibuka kembali: {o.reopen_reason}</p>}
       {o.legal_question && <p className="small" style={{ whiteSpace: "pre-line" }}>Pertanyaan hukum: {o.legal_question}{o.legal_answer && <><br />Posisi hukum{o.legal_position_version ? ` v${o.legal_position_version}` : ""}{o.legal_reviewer ? ` (${o.legal_reviewer})` : ""}: {o.legal_answer}</>}</p>}
+      {o.regulated_entity && <p className="small" style={{ margin: "4px 0" }}><b>Pihak yang diatur:</b> {o.regulated_entity}</p>}
+      {!!o.required_actions?.length && <p className="small" style={{ margin: "4px 0" }}><b>Wajib dilakukan:</b> {o.required_actions.join("; ")}</p>}
+      {!!o.prohibited_actions?.length && <p className="small" style={{ margin: "4px 0" }}><b>Dilarang:</b> {o.prohibited_actions.join("; ")}</p>}
+      {o.condition && <p className="small" style={{ margin: "4px 0" }}><b>Kondisi:</b> {o.condition}</p>}
       <div className="row small muted">{o.deadline && <span>Tenggat: {o.deadline}</span>}{o.frequency && <span>Frekuensi: {o.frequency}</span>}
         <span>Pemilik: {o.owner || "belum ditetapkan"}</span>{o.validator && <span>Validator: {o.validator}</span>}{o.approver && <span>Penyetuju: {o.approver}</span>}</div>
 
