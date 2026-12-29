@@ -513,12 +513,27 @@ def suggest_for_obligation(ob_id: str, db: Session = Depends(get_db), _: AppUser
     return ResponseWrapper(data=suggest(ob.plain_language_summary or ob.original_text))
 
 
+@router.post("/obligations/{ob_id}/suggestion/ai", response_model=ResponseWrapper[dict])
+def suggest_with_ai(ob_id: str, db: Session = Depends(get_db), user: AppUser = Depends(require("risk", "C"))):
+    """Draf saran memakai LLM; kembali ke aturan bila LLM mati atau jawabannya ditolak. Tidak membuat risiko."""
+    ob = _get(db, Obligation, ob_id)
+    text = ob.plain_language_summary or ob.original_text
+    draft, note = gateway.suggest_risk(db, ob.original_text or text, user.id)
+    if draft is None:
+        return ResponseWrapper(data={**suggest(text), "note": note})
+    proposal = {**draft, "origin": "AI", "status": "NEEDS_REVIEW", "validation": "DRAFT"}
+    audit(db, user.id, "SUGGESTION_AI_DRAFTED", "obligation", ob.id, after=proposal)  # acuan keputusan manusia
+    db.commit()
+    return ResponseWrapper(data={**proposal, "note": ""})
+
+
 # ---------- butir 11: keputusan manusia atas saran risiko & kontrol ----------
 class SuggestionDecisionIn(BaseModel):
     decision: Literal["ACCEPT", "REJECT"]
     risk_id: Optional[str] = None      # ACCEPT: risiko yang sudah disimpan lewat POST /risks
     control_id: Optional[str] = None   # opsional: kontrol lewat POST /controls
     reason: str = ""                   # wajib bila ditolak atau diubah
+    origin: Literal["RULES", "AI"] = "RULES"  # saran mana yang diputuskan
 
 
 _DECISIONS = ("SUGGESTION_ACCEPTED", "SUGGESTION_MODIFIED", "SUGGESTION_REJECTED")
@@ -536,7 +551,15 @@ def decide_suggestion(ob_id: str, body: SuggestionDecisionIn, db: Session = Depe
     """Mencatat keputusan manusia atas saran. Tidak membuat risiko/kontrol: nilai akhir dibaca dari rekaman
     yang tersimpan, bukan dari isian klien. Saran dan keputusan masuk jejak audit (append-only)."""
     ob = _get(db, Obligation, ob_id)
-    proposed = suggest(ob.plain_language_summary or ob.original_text)
+    if body.origin == "AI":
+        shown = db.scalar(select(AuditEvent).where(
+            AuditEvent.object_type == "obligation", AuditEvent.object_id == ob.id,
+            AuditEvent.action == "SUGGESTION_AI_DRAFTED").order_by(AuditEvent.id.desc()).limit(1))
+        if shown is None:
+            raise AppError(422, "NO_AI_SUGGESTION", "Belum ada saran AI untuk kewajiban ini")
+        proposed = shown.after_state
+    else:
+        proposed = suggest(ob.plain_language_summary or ob.original_text)
     reason = body.reason.strip()
     final = None
     if body.decision == "REJECT":

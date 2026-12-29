@@ -45,6 +45,15 @@ TEMPLATES = [dict(zip(("name", "risk_title", "severity", "control_title", "evide
      "Penyimpanan dokumen sesuai jadwal retensi", "Daftar arsip dan hasil uji pengambilan"),
     ("Kebijakan internal", "Kebijakan wajib belum ada atau tidak diperbarui", "MEDIUM",
      "Kebijakan dan prosedur yang disetujui serta direviu berkala", "Dokumen kebijakan dan persetujuannya"),
+    # contoh per industri (draf, perlu ditinjau sebelum dipakai)
+    ("Kesehatan: rekam medis", "Rekam medis pasien diakses atau hilang tanpa terkendali", "HIGH",
+     "Hak akses rekam medis per peran dengan reviu berkala", "Log akses dan hasil reviu hak akses"),
+    ("Kesehatan: alat medis", "Alat medis dipakai tanpa kalibrasi yang berlaku", "HIGH",
+     "Jadwal kalibrasi dengan penahanan alat yang lewat jadwal", "Sertifikat kalibrasi dan daftar alat"),
+    ("Manufaktur: keselamatan kerja", "Kecelakaan kerja akibat prosedur keselamatan tidak dijalankan", "HIGH",
+     "Izin kerja dan inspeksi keselamatan sebelum pekerjaan berisiko", "Formulir izin kerja dan hasil inspeksi"),
+    ("Manufaktur: limbah", "Limbah dibuang tanpa pengolahan atau melewati baku mutu", "HIGH",
+     "Pemantauan baku mutu dengan eskalasi bila terlampaui", "Hasil uji laboratorium dan catatan pengangkutan"),
 ]]
 
 

@@ -8,3 +8,6 @@ __pycache__/
 
 # Jadwal runtime Celery beat (dibuat otomatis oleh worker)
 celerybeat-schedule*
+
+# PDF uji pembacaan (scripts/eval_pdf.py), tidak di-commit
+uji_pdf/
