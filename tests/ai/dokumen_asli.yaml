@@ -1,0 +1,11 @@
+# Jawaban acuan dari peraturan asli. Periksa ke PDF resmi, lalu ubah diverifikasi menjadi true.
+- nomor: "20 Tahun 2024"
+  induk: "50/POJK.03/2017"
+  diverifikasi: true    # enam butir dicocokkan dengan teks Pasal I hasil ekstraksi PDF (29 Des 2026)
+  acuan:
+    Pasal 1: MODIFIED
+    Pasal 4: DELETED
+    Pasal 5: UNCHANGED   # "ayat (3) Pasal 5 tetap", hanya penjelasannya diubah
+    Pasal 6: MODIFIED
+    Pasal 15A: ADDED
+    Pasal 16: MODIFIED

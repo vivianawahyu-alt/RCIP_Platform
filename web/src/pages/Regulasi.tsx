@@ -236,16 +236,20 @@ function ProvItem({ p, draft, analyst, canExtract, busy, run, extract, onSaved }
 /** FR-AOM-004 (d): jalur manual tanpa AI — selalu tersedia, terutama saat layanan AI tidak tersedia.
  *  Hasilnya muncul di halaman Kewajiban berstatus Validasi, lalu divalidasi dan disetujui Manajer seperti biasa. */
 function ManualObligation({ pv, busy, run, onClose }: { pv: string; busy: boolean; run: Run; onClose: () => void }) {
-  const [f, setF] = useState({ summary: "", actions: "", frequency: "", deadline: "", evidence: "" });
+  const [f, setF] = useState({ summary: "", actions: "", frequency: "", deadline: "", evidence: "", entity: "", prohibited: "", condition: "" });
   const submit = async () => {
     if (await run(() => api("/compliance/obligations/manual", { body: { provision_version_id: pv, plain_language_summary: f.summary,
       required_actions: f.actions.split("\n").map(x => x.trim()).filter(Boolean), frequency: f.frequency || null,
-      deadline_expression: f.deadline || null, required_evidence: f.evidence || null } }),
+      deadline_expression: f.deadline || null, required_evidence: f.evidence || null, regulated_entity: f.entity || null,
+      prohibited_actions: f.prohibited.split("\n").map(x => x.trim()).filter(Boolean), condition: f.condition || null } }),
       "Kewajiban manual dibuat (bukan draf AI). Lanjutkan validasi di halaman Kewajiban.")) onClose();
   };
   return <div className="form" style={{ marginTop: 8 }}>
     <p className="small muted" style={{ margin: 0 }}>Jalur manual: susun kewajiban dari teks pasal di atas tanpa AI. Hasilnya tetap melalui validasi dan persetujuan Manajer.</p>
     <label className="field">Ringkasan kewajiban (wajib)<textarea rows={2} value={f.summary} onChange={e => setF({ ...f, summary: e.target.value })} /></label>
+    <label className="field">Pihak yang diatur<input value={f.entity} onChange={e => setF({ ...f, entity: e.target.value })} placeholder="mis. Bank Umum" /></label>
+    <label className="field">Larangan (satu per baris)<textarea rows={2} value={f.prohibited} onChange={e => setF({ ...f, prohibited: e.target.value })} /></label>
+    <label className="field">Kondisi berlaku<input value={f.condition} onChange={e => setF({ ...f, condition: e.target.value })} /></label>
     <label className="field">Tindakan yang diwajibkan (satu per baris)<textarea rows={2} value={f.actions} onChange={e => setF({ ...f, actions: e.target.value })} /></label>
     <div className="form-2">
       <label className="field">Frekuensi<input value={f.frequency} onChange={e => setF({ ...f, frequency: e.target.value })} placeholder="mis. bulanan" /></label>

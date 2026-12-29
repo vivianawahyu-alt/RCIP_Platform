@@ -27,8 +27,12 @@ _PAGE = re.compile(r"^[ \t]*-[ \t]*\d+[ \t]*-[ \t]*(?:\n|$)", re.M)
 _WATERMARK = re.compile(r"^[ \t]*(?:https?://)?(?:www\.)?jdih\.[a-z.]+\.go\.id/?[ \t]*(?:\n|$)", re.M | re.I)
 
 
+# tautan yang sama bisa terselip di tengah kalimat saat baris PDF disambung
+_INLINE_LINK = re.compile(r"https?://(?:www\.)?jdih\.[a-z.]+\.go\.id/?[ \t]*", re.I)
+
+
 def _clean(text: str) -> str:
-    return _WATERMARK.sub("", _PAGE.sub("", text)).strip()
+    return _INLINE_LINK.sub("", _WATERMARK.sub("", _PAGE.sub("", text))).strip()
 
 
 def _op(action: str, number, new_text, instruction: str) -> dict:

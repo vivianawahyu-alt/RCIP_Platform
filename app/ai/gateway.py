@@ -8,7 +8,7 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
@@ -244,6 +244,44 @@ def summarize_changes(db: Session, items: list[dict], user_id=None) -> tuple[Opt
     if not grounded:
         return None, "rule-based-v1", "Jawaban LLM ditolak karena tidak sesuai teks pasal"
     return [p.model_dump() for p in parsed.points], settings.LLM_MODEL_NAME, ""
+
+
+# ---------------------------------------------------------------------------------------------------
+# Saran risiko & kontrol (butir 9-10). Selalu draf; ditolak bila tidak bertumpu pada teks kewajiban.
+class RiskDraft(BaseModel):
+    risk_title: str = Field(min_length=1)
+    severity: Literal["LOW", "MEDIUM", "HIGH", "UNKNOWN"]
+    reason: str = Field(min_length=1)
+    control_title: str
+    evidence: str
+    quotes: list[str] = Field(min_length=1)
+
+
+def suggest_risk(db: Session, obligation: str, user_id=None) -> tuple[Optional[dict], str]:
+    """(saran | None, alasan). None = pakai saran berbasis aturan."""
+    if not settings.OPENAI_API_KEY:
+        return None, "LLM belum diaktifkan"
+    prompt = (TEMPLATE_DIR / "risk_suggestion_v1.txt").read_text(encoding="utf-8").replace("{obligation}", obligation)
+    try:
+        raw = _openai_call(prompt)
+    except AIUnavailableException as e:
+        logger.warning("AI_UNAVAILABLE (saran risiko): %s", e)
+        return None, "LLM tidak dapat dihubungi"
+    try:
+        draft = RiskDraft.model_validate_json(raw)
+    except ValidationError:
+        draft = None
+    source = _norm(obligation)
+    written = f"{draft.risk_title} {draft.reason} {draft.control_title} {draft.evidence}" if draft else ""
+    grounded = bool(draft) and all(_norm(q) and _norm(q) in source for q in draft.quotes) \
+        and set(re.findall(r"\d+", written)) <= set(re.findall(r"\d+", source))
+    db.add(AiCallLog(template_name="risk_suggestion", template_version="v1", model_id=settings.LLM_MODEL_NAME,
+                     prompt_rendered=prompt, raw_response=raw, schema_valid=bool(draft),
+                     grounding_passed=grounded, user_id=user_id))
+    db.commit()
+    if not grounded:
+        return None, "Jawaban LLM ditolak karena tidak sesuai teks kewajiban"
+    return draft.model_dump(exclude={"quotes"}), ""
 
 
 # Fungsi utama ekstraksi, dipanggil saat Pejabat Kepatuhan klik "Ekstrak kewajiban".
