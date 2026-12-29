@@ -75,7 +75,7 @@ export function Kontrol({ ctx, selected }: { ctx: Ctx; selected?: string }) {
             </tr>)}</tbody></table></div> : <Empty>Belum ada kontrol.</Empty>}
         </section>
         <section className="panel"><h2>Register risiko</h2>
-          {risks?.length ? <ul className="list">{risks.map(r => <li key={r.id} className="between"><div><div className="title">{r.title}</div><div className="sub">{r.obligation_summary}</div></div><Sev s={r.severity} /></li>)}</ul> : <Empty>Belum ada risiko.</Empty>}
+          {risks?.length ? <ul className="list">{risks.map(r => <RiskRow key={r.id} r={r} ctx={ctx} editable={officer} onDone={reload} />)}</ul> : <Empty>Belum ada risiko.</Empty>}
         </section>
       </div>
       <aside className="detail">{sel ? <ControlDetail key={sel} id={sel} ctx={ctx} active={active} owners={owners} onChange={reload} /> : <Empty>Pilih kontrol untuk melihat bukti dan asesmennya.</Empty>}</aside>
@@ -83,9 +83,25 @@ export function Kontrol({ ctx, selected }: { ctx: Ctx; selected?: string }) {
   </>;
 }
 
+function RiskRow({ r, ctx, editable, onDone }: { r: Risk; ctx: Ctx; editable: boolean; onDone: () => void }) {
+  const [edit, setEdit] = useState<{ title: string; severity: string } | null>(null);
+  const { run, busy } = useAction(ctx.notify, onDone);
+  if (!edit) return <li className="between"><div><div className="title">{r.title}</div><div className="sub">{r.obligation_summary}</div></div>
+    <div className="row"><Sev s={r.severity} />{editable && <button className="btn sm" onClick={() => setEdit({ title: r.title, severity: r.severity })}>Ubah</button>}</div></li>;
+  return <li><div className="form">
+    <label className="field">Judul risiko<input value={edit.title} onChange={e => setEdit({ ...edit, title: e.target.value })} /></label>
+    <label className="field">Tingkat<select value={edit.severity} onChange={e => setEdit({ ...edit, severity: e.target.value })}>{["CRITICAL", "HIGH", "MEDIUM", "LOW"].map(s => <option key={s}>{s}</option>)}</select></label>
+    <div className="row">
+      <button className="btn primary" disabled={busy || !edit.title.trim()} onClick={() => run(async () => { await api(`/compliance/risks/${r.id}`, { method: "PATCH", body: edit }); setEdit(null); }, "Risiko diperbarui.")}>Simpan</button>
+      <button className="btn" disabled={busy} onClick={() => setEdit(null)}>Batal</button>
+    </div>
+  </div></li>;
+}
+
 function ControlDetail({ id, ctx, active, owners, onChange }: { id: string; ctx: Ctx; active: Obligation[]; owners: User[]; onChange: () => void }) {
   const [c, reload] = useLoad<any>(() => api(`/compliance/controls/${id}`), [id], ctx.notify);
   const [desc, setDesc] = useState("");
+  const [name, setName] = useState<string | null>(null);
   const [af, setAf] = useState({ design_result: "EFFECTIVE", operating_result: "EFFECTIVE", design_rationale: "", operating_rationale: "" });
   const { run, busy } = useAction(ctx.notify, () => { reload(); onChange(); });
   if (!c) return <div className="panel">Memuat…</div>;
@@ -98,6 +114,15 @@ function ControlDetail({ id, ctx, active, owners, onChange }: { id: string; ctx:
   const unmapped = active.filter(o => !c.obligation_ids.includes(o.id));
   return <section className="panel">
     <h2>{c.title}</h2>
+        {can(role, "risk_control_write") && (name === null
+      ? <button className="btn sm" onClick={() => setName(c.title)}>Ubah nama</button>
+      : <div className="form">
+        <label className="field">Nama kontrol<input value={name} onChange={e => setName(e.target.value)} /></label>
+        <div className="row">
+          <button className="btn primary" disabled={busy || !name.trim()} onClick={() => run(async () => { await api(`/compliance/controls/${id}`, { method: "PATCH", body: { title: name } }); setName(null); }, "Kontrol diperbarui.")}>Simpan</button>
+          <button className="btn" disabled={busy} onClick={() => setName(null)}>Batal</button>
+        </div>
+      </div>)}
     <p className="muted small" style={{ marginTop: 2 }}>Pemilik: {c.owner || "belum ditetapkan"} · {c.obligation_ids.length} kewajiban terpetakan</p>
     {officer && <div className="form-2" style={{ marginTop: 10 }}>
       <label className="field">Tetapkan pemilik<select value={c.owner_id || ""} onChange={e => e.target.value && run(() => api(`/compliance/controls/${id}/owner`, { body: { owner_id: e.target.value } }), "Pemilik kontrol ditetapkan.")}><option value="">Pilih…</option>{owners.map(u => <option key={u.id} value={u.id}>{u.username}</option>)}</select></label>

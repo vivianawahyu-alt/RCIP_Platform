@@ -23,6 +23,7 @@ import { Admin } from "./pages/Admin";
 import { Sumber } from "./pages/Sumber";  // halaman registri sumber regulasi
 import { AntrianLegal } from "./pages/AntrianLegal";
 import { Auditor } from "./pages/Auditor";
+import { Monitoring } from "./pages/Monitoring";
 
 
 type Item = { route: string; label: string; desc: string; only?: Role[] };
@@ -34,6 +35,7 @@ const MENU: { label: string; items: Item[] }[] = [
     { route: "regulasi", label: "Korpus & pasal", desc: "Dokumen, versi imutabel, dan teks pasal" },
     { route: "katalog", label: "Katalog peraturan", desc: "Telusuri seluruh peraturan" },
     { route: "sumber", label: "Sumber regulasi", desc: "Registri sumber & persetujuan penggunaan" },
+    { route: "monitoring", label: "Monitoring pengambilan", desc: "Riwayat job autofetch dan jalankan manual" },    
     { route: "perubahan", label: "Perubahan regulasi", desc: "Bandingkan versi, deteksi perubahan material" }] },
   { label: "Tanya regulasi", items: [{ route: "copilot", label: "Tanya regulasi", desc: "Jawaban bersitasi + antrean tinjauan" }] },
   { label: "Kepatuhan", items: [
@@ -119,6 +121,7 @@ export default function App() {
       {canSeePageAny(rolesOf(me), page) && page === "antrian-hukum" && <AntrianLegal ctx={ctx} />}      {canSeePageAny(rolesOf(me), page) && page === "sumber" && <Sumber ctx={ctx} />}
       {canSeePageAny(rolesOf(me), page) && page === "keberlakuan" && <Keberlakuan ctx={ctx} />}
       {canSeePageAny(rolesOf(me), page) && page === "admin" && <Admin ctx={ctx} />}
+      {canSeePageAny(rolesOf(me), page) && page === "monitoring" && <Monitoring ctx={ctx} />}
       {canSeePageAny(rolesOf(me), page) && page === "kewajiban" && <Kewajiban ctx={ctx} />}
       {canSeePageAny(rolesOf(me), page) && page === "kontrol" && <Kontrol ctx={ctx} selected={param} />}
       {canSeePageAny(rolesOf(me), page) && page === "asesmen" && <Asesmen ctx={ctx} />}
