@@ -22,6 +22,7 @@ from app.corpus.effectivity import expiry_fields
 from app.corpus.models import (Change, ChangeSet, Document, DocumentVersion, Provision, ProvisionVersion, RegulatorySource,
                                TaxonomyLabel, VersionWithdrawal)
 from app.corpus.status_provenance import record_document_status_change
+from app.corpus.models import DocumentStatusHistory, Relationship
 from app.corpus.sources import get_source, normalise_url, require_active, url_allowed
 from app.platform.auth import current_user
 from app.platform.governance import audit
@@ -555,6 +556,31 @@ def document_as_of(doc_id: str, as_of: date, db: Session = Depends(get_db),
                    _: AppUser = Depends(require("corpus_search", "R"))):
     return ResponseWrapper(data=catalog.provisions_as_of(db, _get(db, Document, doc_id), as_of))
 
+
+
+@router.get("/api/v1/corpus/documents/{doc_id}/status-history", response_model=ResponseWrapper[list])
+def document_status_history(doc_id: str, db: Session = Depends(get_db),
+                            _: AppUser = Depends(require("document_version", "R"))):
+    """Asal-usul status: tiap perubahan beserta pemicunya (relasi, versi, atau keputusan manusia), terbaru dulu."""
+    doc = _get(db, Document, doc_id)
+    events = db.scalars(select(DocumentStatusHistory).where(DocumentStatusHistory.document_id == doc.id)
+                        .order_by(DocumentStatusHistory.changed_at.desc())).all()
+    rows = []
+    for e in events:
+        rel = db.get(Relationship, e.relationship_id) if e.relationship_id else None
+        ver = db.get(DocumentVersion, e.document_version_id) if e.document_version_id else None
+        who = db.get(AppUser, e.changed_by) if e.changed_by else None
+        src = db.get(Document, rel.source_document_id) if rel else None
+        rows.append({
+            "id": str(e.id), "changed_at": e.changed_at.isoformat(), "change_source": e.change_source,
+            "status_before": e.status_before, "status_after": e.status_after,
+            "justification": e.justification_after, "transitional_note": e.transitional_note_after,
+            "changed_by": who.username if who else None,
+            "version_number": ver.version_number if ver else None,
+            "relationship": {"relation_type": rel.relation_type, "source_document_id": str(src.id),
+                             "source_number": src.canonical_number} if rel else None,
+        })
+    return ResponseWrapper(data=rows)
 
 
 @router.get("/api/v1/corpus/documents/{doc_id}/hierarchy", response_model=ResponseWrapper[dict])
