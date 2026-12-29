@@ -1,0 +1,15 @@
+# Acuan untuk scripts/eval_pdf.py, dikunci dengan nama berkas PDF dari peraturan.go.id.
+# Disusun AI dari teks resmi (bukan dari keluaran aplikasi). diverifikasi: false sampai dicocokkan manusia.
+# Perubahan yang hanya menyangkut Penjelasan, Judul, Bagian, atau Paragraf tidak dicantumkan.
+peraturan-ojk-no-25-tahun-2025.pdf:
+  diverifikasi: false
+  pasal:
+    MODIFIED: ["40"]
+peraturan-ojk-no-23-tahun-2025.pdf:
+  diverifikasi: false
+  pasal:
+    MODIFIED: ["1", "4", "9", "10", "11", "13", "14", "15", "16", "17", "19", "20", "22", "26", "28", "30",
+               "34", "36", "37", "40", "45", "50", "51", "52", "54", "56", "83", "85", "86", "87", "89", "95",
+               "101", "102", "105", "108", "109", "114", "115", "116", "118", "130"]
+    ADDED: ["3A", "21A", "24A", "26A", "32A", "34A", "39A", "51A", "56A", "87A", "129A"]
+    DELETED: ["5", "6", "7", "12", "88", "104"]
