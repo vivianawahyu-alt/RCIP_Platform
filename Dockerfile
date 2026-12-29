@@ -12,4 +12,4 @@ COPY . .
 EXPOSE 8000
 # Perintah start untuk hosting (Back4app): siapkan tabel, isi data demo (dilewati bila sudah ada), jalankan API.
 # docker-compose.yml memakai perintahnya sendiri, jadi baris ini tidak memengaruhi Docker di laptop.
-CMD sh -c "alembic upgrade head && python -m seed.generate --seed 42 && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"
+CMD sh -c "alembic upgrade head && python -m seed.generate --seed 42 --if-empty && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"

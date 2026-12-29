@@ -22,6 +22,16 @@ _HEADING = re.compile(r"^[ \t]*(?:Pasal[ \t]+\d+[A-Z]?|BAB[ \t]+[IVXLC]+|[A-Z][A
 _OFFSET = re.compile(r"(\d+)\s*(?:\([^)]{0,40}\)\s*)?(hari\s+kerja|hari|bulan|tahun)\b", re.I)
 
 
+EXPIRED_LABEL = "Masa berlaku telah berakhir"
+
+
+def expiry_fields(end_date: Optional[date], today: Optional[date] = None) -> dict:
+    """Penanda terhitung untuk pembacaan API; status resmi regulasi tidak diubah."""
+    expired = end_date is not None and end_date < (today or date.today())
+    return {"end_date": end_date.isoformat() if end_date else None, "is_expired": expired,
+            "expiry_label": EXPIRED_LABEL if expired else None}
+
+
 def to_date(day: str, month: str, year: str) -> Optional[date]:
     try:
         return date(int(year), int(month) if month.isdigit() else _MONTHS[month.lower()], int(day))

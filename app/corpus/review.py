@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.compliance.common import get_or_404, iso, now, require_text, sid, user_names, require_citations
 from app.compliance.legal_position import legal_position_view, record_legal_position
 from app.compliance.models import ApplicabilityDecision, Control, Obligation, ObligationControlMap
+from app.corpus.catalog import HIERARCHY_TYPE
 from app.corpus.models import (Change, ChangeSet, Document, DocumentVersion, Provision, ProvisionVersion, Relationship,
                                TaxonomyLabel, CompareResult)
 from app.corpus.status_provenance import record_document_status_change
@@ -26,6 +27,7 @@ from app.platform.models import AppUser, AuditEvent, Outbox
 from app.platform.permissions import require
 from app.shared.database import get_db
 from app.shared.errors import AppError
+from app.shared.observability import current_correlation_id
 from app.shared.schemas import ResponseWrapper
 from app.shared.vocabularies import AppRole, ControlPoint
 from sqlalchemy import func, select
@@ -78,6 +80,25 @@ ALLOWED_LABELS = {"THEME": set(THEME_RULES.values()), "POPULATION": set(POPULATI
 RULE_DIMENSIONS = ("THEME", "POPULATION")
 _DEFAULT_RULES = {"THEME": THEME_RULES, "POPULATION": POPULATION_RULES}
 RULE_ADMIN = AppRole.SYSTEM_ADMINISTRATOR.value
+DIMENSIONS = (*RULE_DIMENSIONS, "OBLIGATION_CHARACTER", "MATERIALITY")  # sama dengan CHECK di database
+LABEL_STATES = ("SUGGESTED", "CONFIRMED", "REMOVED")
+MAX_VALUE_LENGTH = 100
+
+
+def canonical_value(db: Session, dim: str, value: str) -> str:
+    """Rapikan spasi dan pakai ejaan yang sudah ada, agar 'bank  umum' tidak menjadi label baru di samping 'Bank umum'."""
+    value = " ".join(require_text(value, "value").split())
+    if len(value) > MAX_VALUE_LENGTH:
+        raise AppError(422, "TAXONOMY_VALUE_TOO_LONG", f"Nilai taksonomi maksimal {MAX_VALUE_LENGTH} karakter")
+    known = sorted(ALLOWED_LABELS.get(dim, set())) + list(db.scalars(select(TaxonomyRule.value).where(
+        TaxonomyRule.dimension == dim).order_by(TaxonomyRule.created_at, TaxonomyRule.value)))
+    return next((k for k in known if k.casefold() == value.casefold()), value)
+
+
+def require_in_taxonomy(db: Session, dim: str, value: str) -> None:
+    if dim not in DIMENSIONS or value not in allowed_values(db, dim):
+        raise AppError(422, "LABEL_NOT_IN_TAXONOMY", "Label harus berasal dari taksonomi terkendali (E6.1)",
+                       {"dimension": dim, "value": value})
 
 
 def ensure_default_rules(db: Session) -> None:
@@ -149,13 +170,31 @@ def _change_dto(db: Session, c: Change, label: str, names: dict) -> dict:
             "confirmed_at": iso(c.confirmed_at), "return_reason": c.return_reason, "impact": c.impact or {}}
 
 
+def _basis(db: Session, cs: ChangeSet) -> dict:
+    """Keberlakuan dasar relasi sebuah ChangeSet, dihitung saat dibaca; histori tidak diubah.
+
+    basis  = semua relasi yang pernah tercatat memicu pasangan ini (jejak audit) beserta state terkininya.
+    is_stale = pasangan lintas dokumen yang tidak lagi punya satu pun relasi pemicu yang CONFIRMED."""
+    if not cs.is_cross_document:
+        return {"is_stale": False, "basis": []}
+    ids = db.scalars(select(AuditEvent.after_state["relationship_id"].astext).where(
+        AuditEvent.object_type == "change_set", AuditEvent.object_id == cs.id,
+        AuditEvent.action.in_(("CHANGESET_CREATED", "CHANGESET_LINKED"))).order_by(AuditEvent.id)).all()
+    rels = [db.get(Relationship, uuid.UUID(i)) for i in dict.fromkeys(ids) if i]
+    rels = [r for r in rels if r is not None]
+    # tanpa jejak relasi tidak ada dasar yang bisa dinilai, jadi tidak ditandai
+    stale = bool(rels) and not any(r.state == "CONFIRMED" and r.relation_type in COMPARE_TYPES for r in rels)
+    return {"is_stale": stale, "basis": [{"relationship_id": str(r.id), "relation_type": r.relation_type,
+                                          "state": r.state} for r in rels]}
+
+
 def _coverage(db: Session, cs: ChangeSet, changed: int) -> dict:
     """BR-RCI-002-2: setiap pasal di kedua versi diperhitungkan (berubah/tidak berubah/ditambah/dihapus).
     Change set tanpa perubahan berstatus NO_CHANGE (FR-RCI-001 a); lintas dokumen berstatus CROSS_DOCUMENT."""
     if cs.is_cross_document:
         bv, nv = db.get(DocumentVersion, cs.base_version_id), db.get(DocumentVersion, cs.new_version_id)
         target = db.get(Document, bv.document_id)
-        return {"status": "CROSS_DOCUMENT", "trigger_type": cs.trigger_type, "is_cross_document": True,
+        return {**_basis(db, cs), "status": "CROSS_DOCUMENT", "trigger_type": cs.trigger_type, "is_cross_document": True,
                 "amended_document": target.canonical_number, "amended_version": bv.version_number,
                 "provisions_base": 0, "provisions_new": 0, "provisions_total": 0, "unchanged": 0}
     def pids(vid):
@@ -165,7 +204,7 @@ def _coverage(db: Session, cs: ChangeSet, changed: int) -> dict:
         # pasal yang tersentuh perubahan; PROVISION_RENUMBERED menyentuh dua nomor (lama & baru) sekaligus
     pv_ids = [x for row in db.execute(select(Change.base_pv_id, Change.new_pv_id).where(Change.change_set_id == cs.id)) for x in row if x]
     touched = len(set(db.scalars(select(ProvisionVersion.provision_id).where(ProvisionVersion.id.in_(pv_ids))))) if pv_ids else changed
-    return {"provisions_base": len(base), "provisions_new": len(new), "provisions_total": union,
+    return {**_basis(db, cs), "provisions_base": len(base), "provisions_new": len(new), "provisions_total": union,
             "unchanged": union - touched, "status": "NO_CHANGE" if changed == 0 else "OPEN",
             "trigger_type": cs.trigger_type, "is_cross_document": False}
 
@@ -273,7 +312,7 @@ def changeset_summary(cs_id: str, db: Session = Depends(get_db), user: AppUser =
     # tidak ada butir sama sekali pada lintas dokumen = instruksi tidak terbaca, bukan "tidak ada perubahan"
     needs_review = bool(unread) or (cs.is_cross_document and not items)
     result = {"status": "NEEDS_REVIEW" if needs_review else "DRAFT", "origin": origin,
-              "model_id": model_id, "note": note, "points": points + unread}
+              "model_id": model_id, "note": note, "points": points + unread, **_basis(db, cs)}
     # jejak: siapa membuat draf, dari sumber apa, dan bunyinya saat itu
     audit(db, user.id, "CHANGE_SUMMARY_DRAFTED", "change_set", cs.id, after=result)
     db.commit()
@@ -284,8 +323,8 @@ def changeset_summary(cs_id: str, db: Session = Depends(get_db), user: AppUser =
 COMPARE_METHOD = "rules-v1"  # naikkan bila aturan diff/parser berubah
 
 
-def _result_dto(row: CompareResult, cs: ChangeSet) -> dict:
-    return {"id": str(row.id), "change_set_id": str(cs.id), "base_version_id": str(cs.base_version_id),
+def _result_dto(db: Session, row: CompareResult, cs: ChangeSet) -> dict:
+    return {**_basis(db, cs), "id": str(row.id), "change_set_id": str(cs.id), "base_version_id": str(cs.base_version_id),
             "new_version_id": str(cs.new_version_id), "status": row.status, "method_version": row.method_version,
             "items": row.items, "created_at": iso(row.created_at), "created_by": sid(row.created_by)}
 
@@ -317,7 +356,7 @@ def save_compare_result(cs_id: str, db: Session = Depends(get_db), user: AppUser
         any(i["action"] == "NEEDS_REVIEW" for i in items) else "COMPLETE"
     last = _latest_result(db, cs.id)
     if last and (last.items, last.status, last.method_version) == (items, status, COMPARE_METHOD):
-        return ResponseWrapper(data=_result_dto(last, cs))
+        return ResponseWrapper(data=_result_dto(db, last, cs))
     row = CompareResult(change_set_id=cs.id, status=status, method_version=COMPARE_METHOD, items=items,
                         created_by=user.id)
     db.add(row)
@@ -325,7 +364,7 @@ def save_compare_result(cs_id: str, db: Session = Depends(get_db), user: AppUser
     audit(db, user.id, "COMPARE_RESULT_SAVED", "change_set", cs.id,
           after={"result_id": str(row.id), "status": status, "items": len(items), "method": COMPARE_METHOD})
     db.commit()
-    return ResponseWrapper(data=_result_dto(row, cs))
+    return ResponseWrapper(data=_result_dto(db, row, cs))
 
 
 @router.get("/changesets/{cs_id}/results", response_model=ResponseWrapper[dict])
@@ -334,7 +373,7 @@ def get_compare_result(cs_id: str, db: Session = Depends(get_db), _: AppUser = D
     row = _latest_result(db, cs.id)
     if row is None:
         raise AppError(404, "RESULT_NOT_FOUND", "Hasil compare belum disimpan")
-    return ResponseWrapper(data=_result_dto(row, cs))
+    return ResponseWrapper(data=_result_dto(db, row, cs))
 
 
 @router.get("/changesets/{cs_id}/affected", response_model=ResponseWrapper[dict])
@@ -370,7 +409,7 @@ def affected_objects(cs_id: str, db: Session = Depends(get_db), _: AppUser = Dep
                             "state": ob.state, "summary": ob.plain_language_summary or ob.original_text[:200],
                             "controls": [{"id": str(c.id), "title": c.title} for c in controls]})
     obligations.sort(key=lambda o: (o["provision"], o["summary"]))
-    return ResponseWrapper(data={"provisions_checked": sorted(traced.values()), "obligations": obligations,
+    return ResponseWrapper(data={**_basis(db, cs), "provisions_checked": sorted(traced.values()), "obligations": obligations,
                                  "untraced": sum(1 for i in items if not i["provision"])})
 
 
@@ -451,7 +490,7 @@ def propagate_material_change(db: Session, c: Change, actor_id) -> dict:
     else:
         impact["note"] = "Pasal baru: jalankan keberlakuan & ekstraksi kewajiban untuk ketentuan ini."
     c.impact = impact
-    db.add(Outbox(event_type="CHANGE_MATERIAL_CONFIRMED", correlation_id=uuid.uuid4(), delivered_at=now(),
+    db.add(Outbox(event_type="CHANGE_MATERIAL_CONFIRMED", correlation_id=current_correlation_id(), delivered_at=now(),
                   payload={"change_id": str(c.id), "base_pv_ids": [str(c.base_pv_id)] if c.base_pv_id else [],
                            "impact": impact}))
     audit(db, actor_id, "IMPACT_PROPAGATED", "change", c.id, after=impact)
@@ -573,9 +612,38 @@ def _affected(db: Session, ids: list[str], target_document_id) -> list[str]:
     return out
 
 
+def _lock_hierarchy(db: Session) -> None:
+    """Siklus berantai melibatkan banyak pasangan, jadi penulisan IMPLEMENTS diantrekan sampai transaksi selesai."""
+    db.execute(select(func.pg_advisory_xact_lock(func.hashtext("relation:hierarchy"))))
+
+
+def _check_hierarchy_cycle(db: Session, child_id, parent_id, exclude_id, states) -> None:
+    """Tolak bila calon anak sudah menjadi induk (langsung atau tidak) dari calon induk."""
+    _lock_hierarchy(db)
+    child = str(child_id).lower()
+    seen, frontier = set(), [parent_id]
+    while frontier:
+        q = select(Relationship).where(Relationship.source_document_id.in_(frontier),
+                                       Relationship.relation_type == HIERARCHY_TYPE, Relationship.state.in_(states))
+        if exclude_id:
+            q = q.where(Relationship.id != exclude_id)
+        frontier = []
+        for r in db.scalars(q):
+            if str(r.target_document_id) == child:
+                raise AppError(409, "RELATION_CYCLE",
+                               "Hierarchy melingkar: calon induk sudah berada di bawah dokumen ini",
+                               {"conflicting_relationship_id": str(r.id)})
+            if r.target_document_id not in seen:
+                seen.add(r.target_document_id)
+                frontier.append(r.target_document_id)
+
+
 def _check_cycle(db: Session, source_id, target_id, relation_type: str, exclude_id=None,
                  states=ACTIVE_REL) -> None:
-    """FR-RKM-009 (b) & E4.1: A REVOKES B ditolak bila B sudah tercatat mengubah/mencabut/menggantikan A."""
+    """FR-RKM-009 (b) & E4.1: A REVOKES B ditolak bila B sudah tercatat mengubah/mencabut/menggantikan A.
+    IMPLEMENTS (hierarchy) diperiksa berantai."""
+    if relation_type == HIERARCHY_TYPE:
+        _check_hierarchy_cycle(db, source_id, target_id, exclude_id, states)
     if relation_type not in STATUS_CHANGING:
         return
     q = select(Relationship).where(Relationship.source_document_id == target_id,
@@ -1076,11 +1144,21 @@ def suggest(doc_id: str, db: Session = Depends(get_db), user: AppUser = Depends(
 @router.post("/documents/{doc_id}/labels", response_model=ResponseWrapper[dict])
 def add_label(doc_id: str, body: LabelIn, db: Session = Depends(get_db), user: AppUser = Depends(TAX_WRITE)):
     doc = get_or_404(db, Document, doc_id)
-    if body.value not in allowed_values(db, body.dimension):
-        raise AppError(422, "LABEL_NOT_IN_TAXONOMY", "Label harus berasal dari taksonomi terkendali (E6.1)")
-    lbl = TaxonomyLabel(document_id=doc.id, dimension=body.dimension, value=body.value, state="CONFIRMED",
-                        source="HUMAN", decided_by=user.id)
-    db.add(lbl)
+    require_in_taxonomy(db, body.dimension, body.value)
+    # kunci baris dokumen: dua permintaan bersamaan tidak membuat label ganda
+    db.execute(select(Document.id).where(Document.id == doc.id).with_for_update())
+    same = db.scalars(select(TaxonomyLabel).where(
+        TaxonomyLabel.document_id == doc.id, TaxonomyLabel.dimension == body.dimension,
+        TaxonomyLabel.value == body.value)).all()
+    if (done := next((x for x in same if x.state == "CONFIRMED"), None)):
+        return ResponseWrapper(data={"id": str(done.id)})
+    if same:  # saran atau label yang pernah dihapus disahkan kembali, bukan diduplikasi
+        lbl = next((x for x in same if x.state == "SUGGESTED"), same[0])
+        lbl.state, lbl.decided_by = "CONFIRMED", user.id
+    else:
+        lbl = TaxonomyLabel(document_id=doc.id, dimension=body.dimension, value=body.value, state="CONFIRMED",
+                            source="HUMAN", decided_by=user.id)
+        db.add(lbl)
     db.flush()
     audit(db, user.id, "LABEL_CONFIRMED", "taxonomy_label", lbl.id, after={"dimension": lbl.dimension, "value": lbl.value})
     db.commit()
@@ -1090,6 +1168,7 @@ def add_label(doc_id: str, body: LabelIn, db: Session = Depends(get_db), user: A
 @router.post("/labels/{lid}/confirm", response_model=ResponseWrapper[dict])
 def confirm_label(lid: str, db: Session = Depends(get_db), user: AppUser = Depends(TAX_UPDATE)):
     lbl = get_or_404(db, TaxonomyLabel, lid)
+    require_in_taxonomy(db, lbl.dimension, lbl.value)  # nilai yang sudah dinonaktifkan tidak boleh disahkan
     lbl.state, lbl.decided_by = "CONFIRMED", user.id
     audit(db, user.id, "LABEL_CONFIRMED", "taxonomy_label", lbl.id)
     db.commit()
@@ -1116,9 +1195,8 @@ def taxonomy_overview(state: Optional[str] = None, db: Session = Depends(get_db)
         q = q.where(TaxonomyLabel.state == state)
     rows = db.execute(q.order_by(TaxonomyLabel.dimension, TaxonomyLabel.value).limit(300)).all()
     rules = db.scalars(select(TaxonomyRule).order_by(TaxonomyRule.dimension, TaxonomyRule.keyword)).all()
-    dims = (*RULE_DIMENSIONS, "OBLIGATION_CHARACTER", "MATERIALITY")
     return ResponseWrapper(data={
-        "vocabulary": {d: sorted(allowed_values(db, d)) for d in dims},
+        "vocabulary": {d: sorted(allowed_values(db, d)) for d in DIMENSIONS},
         "rules": [{"id": str(x.id), "dimension": x.dimension, "keyword": x.keyword, "value": x.value,
                    "is_active": x.is_active} for x in rules],
         "labels": [{"id": str(lb.id), "document": num, "dimension": lb.dimension, "value": lb.value,
@@ -1144,10 +1222,10 @@ def create_rule(body: RuleIn, db: Session = Depends(get_db),
                 user: AppUser = Depends(require("taxonomy", "C", only=[RULE_ADMIN]))):
     if body.dimension not in RULE_DIMENSIONS:
         raise AppError(422, "RULE_DIMENSION_INVALID", f"Dimensi aturan harus salah satu dari: {', '.join(RULE_DIMENSIONS)}")
-    kw = require_text(body.keyword, "keyword").strip().lower()
-    val = require_text(body.value, "value").strip()
+    kw = " ".join(require_text(body.keyword, "keyword").split()).lower()
     why = require_text(body.justification, "justification")
     ensure_default_rules(db)
+    val = canonical_value(db, body.dimension, body.value)
     if db.scalar(select(TaxonomyRule.id).where(TaxonomyRule.dimension == body.dimension, TaxonomyRule.keyword == kw)):
         raise AppError(409, "RULE_EXISTS", "Aturan dengan kata kunci tersebut sudah ada pada dimensi ini")
     rule = TaxonomyRule(dimension=body.dimension, keyword=kw, value=val, is_active=True, created_by=user.id)
@@ -1166,7 +1244,7 @@ def update_rule(rid: str, body: RuleUpdateIn, db: Session = Depends(get_db),
     why = require_text(body.justification, "justification")
     before = {"value": rule.value, "is_active": rule.is_active}
     if body.value is not None:
-        rule.value = require_text(body.value, "value").strip()
+        rule.value = canonical_value(db, rule.dimension, body.value)
     if body.is_active is not None:
         rule.is_active = body.is_active
     rule.updated_at = now()

@@ -51,6 +51,10 @@ Fungsi dasarnya tersedia dan memenuhi kriteria penerimaan Proposal slide 28; rin
 34. **Akun** (FR-GOV-001): pembatasan 5 percobaan login gagal per menit sudah ada, tetapi penguncian akun setelah 5 kali gagal belum ada.
 35. **Tampilan kesenjangan material** (FR-DBR-002): Beranda Eksekutif menampilkan kewajiban aktif tanpa kontrol (bersitasi pasal) dan temuan kritis/tinggi yang terbuka; belum ada kontrol INEFFECTIVE pada kewajiban material, kewajiban tanpa pemilik, risiko diterima yang lewat tanggal tinjau, urutan berdasarkan materialitas, dan ekspor.
 
+36. **Unggahan bersamaan**: unggah manual, autofetch, dan impor korpus tim diantrekan dengan satu advisory lock PostgreSQL (termasuk selama OCR), sehingga penulisan lain menunggu. SHA-256 tidak dipaksakan unik di database; impor korpus hanya memperingatkan bila berkas yang sama ada di dokumen lain.
+37. **Akses draf**: `/citations/resolve` dan detail dokumen hanya menampilkan versi draf kepada peran dengan hak baca Document Version, dan relasi belum terkonfirmasi kepada peran dengan hak baca Relasi. Hitungan `version_count` di katalog masih menghitung draf, dan label taksonomi usulan masih terlihat di katalog/detail.
+38. `GET /users` sengaja dapat dibaca semua peran yang login (id, username, peran akun aktif) untuk pemilih penanggung jawab.
+
 ## Roadmap setelah capstone
 
 | Prioritas | Butir | Alasan |

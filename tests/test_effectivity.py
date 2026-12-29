@@ -105,7 +105,7 @@ def test_llm_cannot_set_dates_without_evidence():
 
 def test_autofetch_sends_unclear_date_to_analyst(db, monkeypatch):
     pdf = next((KORPUS / "1_POJK_04_2021-8c76f5" / "berkas").glob("*.pdf")).read_bytes() + b"\n% uji"
-    monkeypatch.setattr(autofetch, "_fetch", lambda url: pdf)
+    monkeypatch.setattr(autofetch, "_fetch", lambda url, allowed: pdf)
     (r,) = autofetch.run(db, [{"download_url": "https://example.test/u.pdf",
                                "origin_url": "https://www.ojk.go.id/id/regulasi/uji"}])
     assert r["status"] == "NEEDS_MANUAL", r

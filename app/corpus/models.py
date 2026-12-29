@@ -77,6 +77,13 @@ class DocumentVersion(Base):
     origin_url = Column(String, nullable=False)
     canonical_text_ref = Column(String, nullable=False)
     effective_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=True)
+    effectivity_metadata = Column(
+        JSONB,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'::jsonb"),
+    )
     state = Column(String, nullable=False, default="PARSING")
     is_partial = Column(Boolean, nullable=False, default=False)
     extraction_method = Column(String, nullable=False, default="TEXT_LAYER")  # TEXT_LAYER | OCR | PLAIN_TEXT

@@ -138,7 +138,7 @@ def run_completeness(db: Session) -> list[dict]:
 def completeness(db: Session = Depends(get_db), user: AppUser = Depends(AUD)):
     checks = run_completeness(db)
     summary = {s: sum(c["status"] == s for c in checks) for s in ("PASS", "WARN", "FAIL")}
-    audit(db, user.id, "AUDIT_COMPLETENESS_CHECKED", "audit_event", None, after=summary, correlation_id=uuid.uuid4())
+    audit(db, user.id, "AUDIT_COMPLETENESS_CHECKED", "audit_event", None, after=summary)
     db.commit()
     return ResponseWrapper(data={"checked_at": now().isoformat(), "summary": summary, "checks": checks,
                                  "completeness_percent": round(100 * summary["PASS"] / len(checks), 1) if checks else 0.0})

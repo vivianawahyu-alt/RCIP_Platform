@@ -15,7 +15,8 @@ from app.compliance.common import get_or_404, iso, now, sid, user_names
 from app.copilot.services import answer_query
 from app.platform.governance import audit, enforce_maker_checker
 from app.platform.models import AiCallLog, AppUser, CopilotReview
-from app.platform.permissions import require, require_any
+from app.platform.permissions import require, require_any, allows
+from app.shared import rbac_matrix as M
 from app.shared.database import get_db
 from app.shared.errors import AppError
 from app.shared.schemas import ResponseWrapper
@@ -28,7 +29,15 @@ router = APIRouter(prefix="/api/v1/copilot", tags=["copilot"])
 #   membaca log interaksi      → copilot_promote R atau audit_trail R (Analis, Pejabat, Peninjau Hukum, Manajer,
 #                                 Auditor, Admin) — Pemilik Bisnis & Eksekutif tidak
 REVIEWER = require("copilot_promote", "C")
-LOG_READER = require_any(("copilot_promote", "R"), ("audit_trail", "R"))
+def LOG_READER(user: AppUser = Depends(require_any(("copilot_promote", "R"), ("audit_trail", "R")))) -> AppUser:
+    """Log memuat pertanyaan semua pengguna: audit_trail berlingkup 'system'/'own' tidak cukup."""
+    if not allows(user, "copilot_promote", "R") and not any(
+            M.allows(r, "audit_trail", "R") and M.scope_of(r, "audit_trail", "R") is None
+            for r in (user.roles or [user.role])):
+        raise AppError(403, "FORBIDDEN", "Peran Anda tidak diizinkan membaca log interaksi copilot")
+    return user
+
+
 VERDICTS = {"CONFIRMED", "CORRECTED", "REJECTED"}
 
 

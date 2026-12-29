@@ -17,7 +17,7 @@ Target: satu server lokal/universitas + satu lingkungan demo (asumsi A-07). Diuj
 cd /d/CapStone/rcip_new           # folder hasil ekstrak
 cp .env.example .env              # isi JWT_SECRET_KEY acak ≥ 32 karakter untuk server bersama
 docker compose up -d --build
-docker compose exec api alembic upgrade head      # migrasi 001 → 018 (juga berjalan otomatis saat api menyala)
+docker compose exec api alembic upgrade head      # migrasi 001 → 025 (juga berjalan otomatis saat api menyala)
 ```
 
 Pilih salah satu jenis data:
@@ -37,6 +37,8 @@ cd web && npm install && npm run dev      # http://localhost:5173  (API: http://
 ```
 
 Login akun demo: `analyst`, `officer`, `owner`, `legal`, `manager`, `auditor`, `executive`, `admin` — password = nama pengguna + `123` (mis. `analyst123`). Ganti seluruh password ini sebelum dipakai di luar lingkungan demo.
+
+Hosting memakai `CMD` pada `Dockerfile`: migrasi → `seed.generate --seed 42 --if-empty` → API. Generator dilewati (startup tetap berjalan) bila korpus sudah berisi. Data demo memakai password lemah; ganti sebelum dibuka ke publik.
 
 ## 3. Memperbarui instalasi yang sudah berjalan (data dipertahankan)
 
@@ -80,7 +82,7 @@ Parameter runtime (jendela remediasi, ambang keyakinan AI, SLA reviu, ukuran buk
 | Metrik | `GET /api/v1/metrics` (login admin/auditor) atau halaman Administrasi |
 | Backup | `make backup` → berkas `.sql`; juga salin folder `storage/` (berkas bukti) |
 | Restore | DB kosong → `docker exec -i rcip_postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < backup.sql` |
-| Test | `docker compose exec api pytest -q` (183 test, termasuk generator & evaluasi AI; memakai database terpisah `rcip_test`) |
+| Test | `docker compose exec api pytest -q` (termasuk generator & evaluasi AI; memakai database terpisah `rcip_test`) |
 | Evaluasi AI | `docker compose exec api python -m app.ai.evaluate` (perlu korpus sintetis) |
 | Regenerasi dokumentasi | `python -m app.api_docs` · `python -m seed.data_dictionary` |
 

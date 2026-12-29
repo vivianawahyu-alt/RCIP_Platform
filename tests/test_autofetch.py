@@ -55,7 +55,7 @@ def test_autofetch_endpoint_ingests_then_skips_duplicate(client, monkeypatch, tm
     watch.write_text(json.dumps([{"download_url": "https://example.test/uji.pdf",
                                   "origin_url": "https://www.ojk.go.id/id/regulasi/uji"}]))
     monkeypatch.setattr(autofetch, "WATCHLIST", watch)
-    monkeypatch.setattr(autofetch, "_fetch", lambda url: data)
+    monkeypatch.setattr(autofetch, "_fetch", lambda url, allowed: data)
     h = login(client, "analyst")
 
     r = client.post(f"{P}/corpus/autofetch/run", headers=h)

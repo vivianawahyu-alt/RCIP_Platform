@@ -92,7 +92,7 @@ def test_autofetch_keeps_uu_and_pp_apart_and_stops_when_ambiguous(client, db, mo
 
     def fetch(title):
         data = _pdf(title, number)
-        monkeypatch.setattr(autofetch, "_fetch", lambda url: data)
+        monkeypatch.setattr(autofetch, "_fetch", lambda url, allowed: data)
         return autofetch.process_entry(db, {"download_url": "https://example.test/a.pdf",
                                             "origin_url": "https://www.ojk.go.id/id/regulasi/uji"})
 
