@@ -529,6 +529,7 @@ function ChangeSummaryPanel({ id, ctx }: { id: string; ctx: Ctx }) {
         {data.points.length ? <ul>{data.points.map((p: any, i: number) => <li key={i}>{p.summary}{p.quotes?.length ? <div className="small muted">Dasar: {p.quotes.map((q: string) => `"${q}"`).join("; ")}</div> : null}</li>)}</ul>
           : <p className="small muted">Instruksi perubahan tidak terbaca. Periksa teks aslinya.</p>}
       </>}
+    <div style={{ marginTop: 8 }}><button className="btn sm ghost" disabled={busy} onClick={() => run(async () => { await api(`/corpus/changesets/${id}/results`, { method: "POST" }); }, "Hasil compare disimpan.")}>Simpan hasil compare</button></div>
   </section>;
 }
 
