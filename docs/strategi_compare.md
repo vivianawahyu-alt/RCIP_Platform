@@ -18,8 +18,7 @@ Status: DITERAPKAN (keputusan Anggota 1). Algoritma diff dan parser milik Anggot
 
 ## Keterbatasan (perlu Anggota 2)
 
-- Rincian lintas dokumen hanya membaca instruksi "Pasal I". Untuk REVOKES, PARTIALLY_REVOKES, dan SUPERSEDES
-  rinciannya umumnya kosong dan berstatus NEEDS_REVIEW, bukan "tidak ada perubahan".
-- Pasal terdampak PARTIALLY_REVOKES tersimpan di relasi (`affected_provisions`), belum dipakai compare.
+- REVOKES dan SUPERSEDES mendaftar semua pasal induk; PARTIALLY_REVOKES memakai `affected_provisions`. Status selalu
+  NEEDS_REVIEW. Teks pengganti pada SUPERSEDES tidak dipasangkan pasal demi pasal.
 - Induk yang diubah berkali-kali dibandingkan dengan teks induk, bukan teks konsolidasi.
 - Hasil compare tidak disimpan otomatis: `POST /corpus/changesets/{id}/results`.

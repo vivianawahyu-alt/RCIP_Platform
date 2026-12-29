@@ -161,6 +161,6 @@ def test_non_amendment_compare_is_marked_needs_review(client, db):
     _, cs = _relate(client, source, target, "REVOKES", cite)
     a = login(client, "analyst")
     r = client.post(f"{P}/corpus/changesets/{cs}/results", headers=a).json()["data"]
-    assert (r["status"], r["items"]) == ("NEEDS_REVIEW", [])
+    assert r["status"] == "NEEDS_REVIEW" and r["items"] and {i["action"] for i in r["items"]} == {"DELETED"}
     summary = client.post(f"{P}/corpus/changesets/{cs}/summary", headers=a).json()["data"]
     assert summary["status"] == "NEEDS_REVIEW"

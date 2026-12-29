@@ -14,6 +14,7 @@ export function Kontrol({ ctx, selected }: { ctx: Ctx; selected?: string }) {
   const [cf, setCf] = useState({ risk_id: "", title: "", owner_id: "" });
   const reload = () => { reloadR(); reloadC(); };
   const [hint, setHint] = useState<any>(null);
+  const [note, setNote] = useState("");
   const [templates] = useLoad<any[]>(() => can(ctx.me.role, "risk_control_write") ? api("/compliance/templates") : Promise.resolve([]), [], ctx.notify);
   const applyTemplate = (name: string) => {
     const t = templates?.find(x => x.name === name);
@@ -28,7 +29,7 @@ export function Kontrol({ ctx, selected }: { ctx: Ctx; selected?: string }) {
   const askHint = async () => {
     try {
       const h = await api<any>(`/compliance/obligations/${rf.obligation_id}/suggestion`);
-      setHint(h);
+      setHint({ ...h, obligation_id: rf.obligation_id });
       setRf(f => ({ ...f, title: h.risk_title, severity: h.severity === "UNKNOWN" ? "" : h.severity }));
       setCf(f => ({ ...f, title: h.control_title || f.title }));
     } catch (e: any) { ctx.notify("error", e.message); }
@@ -47,7 +48,13 @@ export function Kontrol({ ctx, selected }: { ctx: Ctx; selected?: string }) {
           <label className="field">Tingkat<select value={rf.severity} onChange={e => setRf({ ...rf, severity: e.target.value })}><option value="">Pilih tingkat</option>{["CRITICAL", "HIGH", "MEDIUM", "LOW"].map(s => <option key={s}>{s}</option>)}</select></label></div>
         <div><button className="btn sm" disabled={busy || !rf.obligation_id} onClick={askHint}>Isi dari saran</button></div>
         {hint && <p className="small muted">Saran aturan otomatis (bukan AI), periksa dulu. {hint.reason}{hint.evidence ? ` Bukti yang disarankan: ${hint.evidence}.` : ""}</p>}
-        <div><button className="btn primary" disabled={busy || !rf.obligation_id || !rf.title || !rf.severity} onClick={() => run(async () => { await api("/compliance/risks", { body: rf }); setRf({ obligation_id: "", title: "", severity: "" }); }, "Risiko ditambahkan.")}>Tambah risiko</button></div>
+        {hint?.obligation_id === rf.obligation_id && rf.obligation_id && <>
+          <label>Catatan keputusan atas saran (wajib)<input value={note} onChange={e => setNote(e.target.value)} /></label>
+          <div><button className="btn sm ghost" disabled={busy || !note.trim()} onClick={() => run(async () => { await api(`/compliance/obligations/${hint.obligation_id}/suggestion/decision`, { body: { decision: "REJECT", reason: note } }); setHint(null); setNote(""); }, "Penolakan saran dicatat.")}>Tolak saran</button></div></>}
+        <div><button className="btn primary" disabled={busy || !rf.obligation_id || !rf.title || !rf.severity || (hint?.obligation_id === rf.obligation_id && !note.trim())} onClick={() => run(async () => {
+          const risk = await api<any>("/compliance/risks", { body: rf });
+          if (hint?.obligation_id === rf.obligation_id) await api(`/compliance/obligations/${rf.obligation_id}/suggestion/decision`, { body: { decision: "ACCEPT", risk_id: risk.id, reason: note } });
+          setHint(null); setNote(""); setRf({ obligation_id: "", title: "", severity: "" }); }, "Risiko ditambahkan.")}>Tambah risiko</button></div>
       </div></section>
       <section className="panel"><h2>Tambah kontrol</h2><div className="form">
         <label className="field">Risiko yang dimitigasi<select value={cf.risk_id} onChange={e => setCf({ ...cf, risk_id: e.target.value })}><option value="">Tanpa risiko</option>{(risks || []).map(r => <option key={r.id} value={r.id}>{r.title}</option>)}</select></label>

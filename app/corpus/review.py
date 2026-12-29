@@ -4,6 +4,7 @@ W5: DETECTED → IN_REVIEW → VALIDATED → MATERIAL_CONFIRMED (Manajer, ≠ va
 Hanya MATERIAL_CONFIRMED yang memicu evaluasi ulang hilir; sistem menandai, tidak menyunting.
 """
 import uuid
+import re
 from typing import Optional
 
 from fastapi import APIRouter, Depends
@@ -221,6 +222,10 @@ def untouched(cs_id: str, db: Session = Depends(get_db), _: AppUser = Depends(CH
     return ResponseWrapper(data=untouched_provisions(base, ops))
 
 
+# hasil dari jenis relasi, bukan dari teks: selalu perlu diperiksa manusia
+_REVOCATION = ("RELATIONSHIP_REVOKES", "RELATIONSHIP_SUPERSEDES", "RELATIONSHIP_PARTIALLY_REVOKES")
+
+
 def _amendment_items(db: Session, cs: ChangeSet) -> list[dict]:
     return preview_changes(*_amendment_parts(db, cs))
 
@@ -233,9 +238,35 @@ def _amendment_parts(db: Session, cs: ChangeSet) -> tuple[dict, list]:
                                  Provision.provision_type != "PENJELASAN")).all()
         return {label: text for label, text in rows}
 
-    amending = provisions(cs.new_version_id)
-    ops = parse_amendments(amending.get("Pasal I", ""))
-    return provisions(cs.base_version_id), ops
+    base = provisions(cs.base_version_id)
+    revoked = _revoked_labels(db, cs, base)
+    if revoked is not None:
+        # pencabutan/penggantian tidak punya instruksi per pasal: dasarnya relasi yang disetujui
+        word = "Diganti" if cs.trigger_type == "RELATIONSHIP_SUPERSEDES" else "Dicabut"
+        return base, [{"action": "DELETED", "provision": label, "new_text": None,
+                       "instruction": f"{word} berdasarkan relasi yang disetujui."} for label in revoked]
+    ops = parse_amendments(provisions(cs.new_version_id).get("Pasal I", ""))
+    return base, ops
+
+
+def _revoked_labels(db: Session, cs: ChangeSet, base: dict) -> Optional[list[str]]:
+    """Pasal induk yang tidak berlaku menurut jenis relasi pemicu; None bila bukan pencabutan/penggantian."""
+    def natural(label: str):
+        return [(0, int(x), "") if x.isdigit() else (1, 0, x) for x in re.split(r"(\d+)", label) if x]
+
+    if cs.trigger_type in ("RELATIONSHIP_REVOKES", "RELATIONSHIP_SUPERSEDES"):
+        return sorted(base, key=natural)
+    if cs.trigger_type != "RELATIONSHIP_PARTIALLY_REVOKES":
+        return None
+    source = db.get(DocumentVersion, cs.new_version_id).document_id
+    target = db.get(DocumentVersion, cs.base_version_id).document_id
+    affected = [pv for r in db.scalars(select(Relationship).where(
+        Relationship.source_document_id == source, Relationship.target_document_id == target,
+        Relationship.relation_type == "PARTIALLY_REVOKES", Relationship.state == "CONFIRMED"))
+        for pv in r.affected_provisions or []]
+    rows = db.scalars(select(Provision.number_label).join(ProvisionVersion, ProvisionVersion.provision_id == Provision.id)
+                      .where(ProvisionVersion.id.in_(affected))).all()
+    return sorted(set(rows) & base.keys(), key=natural)
 
 
 def _summary_items(db: Session, cs: ChangeSet) -> list[dict]:
@@ -271,7 +302,7 @@ def changeset_summary(cs_id: str, db: Session = Depends(get_db), user: AppUser =
     if points is None:
         points = [rule_point(i) for i in readable]
     # tidak ada butir sama sekali pada lintas dokumen = instruksi tidak terbaca, bukan "tidak ada perubahan"
-    needs_review = bool(unread) or (cs.is_cross_document and not items)
+    needs_review = bool(unread) or (cs.is_cross_document and (not items or cs.trigger_type in _REVOCATION))
     result = {"status": "NEEDS_REVIEW" if needs_review else "DRAFT", "origin": origin,
               "model_id": model_id, "note": note, "points": points + unread}
     # jejak: siapa membuat draf, dari sumber apa, dan bunyinya saat itu
@@ -313,7 +344,7 @@ def save_compare_result(cs_id: str, db: Session = Depends(get_db), user: AppUser
     items = [{**i, "base_provision_version_id": base.get(i.get("provision")),
               "new_provision_version_id": new.get("Pasal I" if cs.is_cross_document else i.get("provision"))}
              for i in source]
-    status = "NEEDS_REVIEW" if (cs.is_cross_document and not items) or \
+    status = "NEEDS_REVIEW" if (cs.is_cross_document and (not items or cs.trigger_type in _REVOCATION)) or \
         any(i["action"] == "NEEDS_REVIEW" for i in items) else "COMPLETE"
     last = _latest_result(db, cs.id)
     if last and (last.items, last.status, last.method_version) == (items, status, COMPARE_METHOD):
