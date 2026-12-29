@@ -41,3 +41,24 @@ Definisi baru.
 """
     got = [(o["action"], o["provision"]) for o in parse_amendments(text)]
     assert got == [("NEEDS_REVIEW", None), ("NEEDS_REVIEW", None), ("MODIFIED", "Pasal 1")]
+
+
+def test_single_amendment_without_item_number():
+    text = ("Ketentuan Pasal 40 dalam Peraturan Otoritas Jasa Keuangan Nomor 49 Tahun 2024 diubah sebagai\n"
+            "berikut:\n\nPasal 40\nBagi Lembaga Keuangan Mikro:\na. satu;\nb. dua.")
+    ops = parse_amendments(text)
+    assert [(o["action"], o["provision"]) for o in ops] == [("MODIFIED", "Pasal 40")]
+    assert ops[0]["new_text"].startswith("Bagi Lembaga")
+
+
+def test_unclear_single_instruction_is_flagged_not_ignored():
+    ops = parse_amendments("Lampiran diubah sebagaimana tercantum dalam lampiran.")
+    assert [o["action"] for o in ops] == ["NEEDS_REVIEW"]
+
+
+def test_paragraph_items_do_not_leak_into_previous_article():
+    text = ("1. Ketentuan Pasal 3 diubah sehingga berbunyi sebagai berikut:\nPasal 3\nBank wajib memantau.\n"
+            "2. Paragraf 1 Bagian Kesatu Bab II dihapus.\n3. Bagian Kedua Bab VIII dihapus.")
+    ops = parse_amendments(text)
+    assert [o["action"] for o in ops] == ["MODIFIED", "NEEDS_REVIEW", "NEEDS_REVIEW"]
+    assert ops[0]["new_text"] == "Bank wajib memantau."
