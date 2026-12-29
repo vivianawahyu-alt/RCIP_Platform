@@ -6,6 +6,7 @@ import type { Ctx } from "../ui";
 import  {INSTRUMENT_TYPES,Empty, Flow, PageHead, PasalText, Status, can, fmtDate, teksRapi, isWebUrl, useAction, useLoad } from "../ui";
 import { CitationPicker } from "../CitationPicker";
 import type { Cite } from "../CitationPicker";
+import { RelasiPerubahan } from "./RelasiPerubahan";
 
 // jenis instrumen yang bisa dipilih (SEOJK = Surat Edaran OJK)
 const INSTRUMENTS = INSTRUMENT_TYPES;
@@ -670,6 +671,7 @@ function AffectedPicker({ target, value, onChange }: { target?: Doc; value: stri
 const REL_STATE: Record<string, [string, string]> = {
   PROPOSED: ["Menunggu persetujuan Manajer", "amber"], REVISION_REQUESTED: ["Analis sedang melakukan revisi", "amber"],
   CONFIRMED: ["Disetujui", "green"], REJECTED: ["Ditolak", "red"],
+    RETRACTED: ["Dicabut", "red"], SUPERSEDED_BY_CORRECTION: ["Digantikan koreksi", "amber"],
 };
 
 export function RelasiItem({ r, provs, ctx, onDone, docs }: { r: any; provs: Prov[]; ctx: Ctx; onDone: () => void; docs?: Doc[] }) {
@@ -713,6 +715,7 @@ const { run, busy } = useAction(ctx.notify, onDone);
         <button className="btn sm primary" disabled={busy} onClick={() => run(() => api(`${url}/confirm`, { method: "POST" }), "Relasi disetujui; status dokumen target diperbarui.")}>Setujui</button>
         <button className="btn sm" disabled={busy || !text.trim()} onClick={() => run(() => api(`${url}/reject`, { body: { reason: text } }), "Relasi ditolak.")}>Tolak</button>
       </div></div>}
+      {!["PROPOSED", "REVISION_REQUESTED", "REJECTED"].includes(r.state) && <RelasiPerubahan r={r} ctx={ctx} onDone={onDone} />}
   </li>;
 }
 
