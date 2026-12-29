@@ -155,6 +155,7 @@ export function EvidenceRow({ e, ctx, onDone }: { e: Evidence; ctx: Ctx; onDone:
           {hint.items.map((i: any) => <div key={i.obligation_id} style={{ marginTop: 4 }}>
             <b>{label[i.status]}</b>: {i.obligation}
             {i.expected_evidence && <div>Bukti yang diharapkan: {i.expected_evidence}{i.expected_source === "SARAN" ? " (saran)" : ""}</div>}
+            {i.status !== "TIDAK_TERBACA" && i.requirements.length > 0 && <div>Syarat terukur (periksa sendiri pemenuhannya): {i.requirements.map((r: any) => `${r.value}: ${r.mentioned ? "disebut" : "tidak ditemukan"}`).join("; ")}</div>}
             {i.matched.length > 0 && <div>Kata ditemukan: {i.matched.join(", ")}</div>}
             {i.status !== "TIDAK_TERBACA" && i.missing.length > 0 && <div className="muted">Belum ditemukan: {i.missing.join(", ")}</div>}
           </div>)}

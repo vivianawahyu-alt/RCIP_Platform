@@ -40,6 +40,12 @@ def _op(action: str, number, new_text, instruction: str) -> dict:
             "new_text": new_text, "instruction": " ".join(instruction.split())}
 
 
+# perubahan bersarang: peraturan yang diubah adalah peraturan perubahan juga, mis.
+# "Pasal 9 pada angka 9 dalam Pasal 4". Nomor terdalam bukan pasal induk, jadi tidak boleh ditebak.
+_NESTED = re.compile(r"\bPasal\s+\d+[A-Z]?\b.*?\bangka\s+\d+[a-z]?\s+dalam\s+Pasal\s+\d+"
+                     r"|\bangka\s+\d+[a-z]?\s+dalam\s+Pasal\s+\d+.*?\bdisisipkan\b.*?\bangka\b", re.I)
+
+
 def parse_amendments(pasal_one: str) -> list[dict]:
     """Daftar operasi: action = MODIFIED | ADDED | DELETED | NEEDS_REVIEW."""
     pasal_one = _clean(pasal_one)
@@ -49,6 +55,11 @@ def parse_amendments(pasal_one: str) -> list[dict]:
     for i, start in enumerate(starts):
         item = pasal_one[start:marks[i + 1] if i + 1 < len(marks) else len(pasal_one)].strip()
         flat = " ".join(item.split())
+        first = _HEAD.search(item)
+        lead = " ".join(item[:first.start() if first else len(item)].split())
+        if _NESTED.search(lead):
+            ops.append(_op("NEEDS_REVIEW", None, None, lead[:300]))
+            continue
         if m := _DELETE.match(flat):
             ops.append(_op("DELETED", m.group(1), None, flat))
             continue

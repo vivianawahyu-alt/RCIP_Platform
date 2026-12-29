@@ -47,15 +47,32 @@ def _keywords(text: str) -> dict[str, str]:
     return {_stem(w): w for w in words if w not in _STOP}
 
 
+_AMOUNT = re.compile(r"(\d+(?:[.,]\d+)?)\s*(%|(?:persen|hari kerja|hari|jam|minggu|bulan|tahun)\b)")
+_FREQUENCY = re.compile(r"\b(harian|mingguan|bulanan|triwulanan|semesteran|tahunan|"
+                        r"setiap (?:hari|minggu|bulan|triwulan|semester|tahun))\b")
+
+
+def _measures(text: str) -> list[str]:
+    """Tenggat, jangka waktu, persentase, dan frekuensi yang tertulis, dalam bentuk seragam."""
+    low = re.sub(r"\([a-z ]+\)", " ", " ".join(text.lower().split()))  # "10 (sepuluh) hari" -> "10 hari"
+    found = [f"{n}%" if u in ("%", "persen") else f"{n} {u}" for n, u in _AMOUNT.findall(low)]
+    for f in _FREQUENCY.findall(low):
+        found.append(f.removeprefix("setiap ") + "an" if f.startswith("setiap ") else f)
+    return list(dict.fromkeys(found))
+
+
 def check(obligation_text: str, required_evidence: str | None, evidence_text: str) -> dict:
     expected = (required_evidence or "").strip()
     source = "KEWAJIBAN" if expected else "SARAN"
     if not expected:
         expected = suggest(obligation_text)["evidence"]
     result = {"expected_evidence": expected or None, "expected_source": source if expected else None,
-              "matched": [], "missing": []}
+              "matched": [], "missing": [], "requirements": []}
     if not evidence_text:
         return {**result, "status": "TIDAK_TERBACA"}
+    # "disebut" hanya berarti angkanya tertulis di bukti, bukan bahwa syaratnya dipenuhi
+    present = set(_measures(evidence_text))
+    result["requirements"] = [{"value": m, "mentioned": m in present} for m in _measures(obligation_text)]
     wanted = _keywords(f"{expected} {obligation_text}")
     found = _keywords(evidence_text)
     result["matched"] = sorted(w for s, w in wanted.items() if s in found)
