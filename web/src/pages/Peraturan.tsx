@@ -3,7 +3,7 @@ import { api, openFile } from "../api";
 import { canDo } from "../permissions";
 import type { AsOf, DocDetail } from "../types";
 import type { Ctx } from "../ui";
-import { Empty, PageHead, Status, fmtDate, isWebUrl, useLoad } from "../ui";
+import { Empty, PageHead, Status, fmtDate, isWebUrl, useAction, useLoad } from "../ui";
 
 type Prov = { provision_version_id: string; number_label: string; path: string; text: string };
 type View = { title: string; note?: string; provs: Prov[] };
@@ -101,7 +101,31 @@ export function Peraturan({ ctx, id }: { ctx: Ctx; id?: string }) {
           </div>) : <Empty>Belum ada relasi tercatat. Analis dapat mengusulkannya di halaman Korpus & pasal.</Empty>}
           {!!d.cited_by.length && <p className="small muted">Dikutip oleh {d.cited_by.length} peraturan lain.</p>}
         </section>
+                {canDo(ctx.me.role, "relationship", "R") && <Candidates key={d.id} docId={d.id} ctx={ctx} />}
       </aside>
     </div>
   </>;
+}
+type Candidate = { relation_type: string; target_number: string; evidence: string; match_status: string;
+  blocked_reason: string | null; proposal: Record<string, unknown> | null };
+
+const MATCH: Record<string, string> = {
+  MATCHED: "Peraturan target ditemukan", AMBIGUOUS: "Lebih dari satu target cocok", NOT_FOUND: "Target belum ada di korpus",
+  INSTRUMENT_MISMATCH: "Jenis instrumen tidak cocok", UNKNOWN_INSTRUMENT: "Jenis instrumen tidak terbaca",
+};
+
+// Kandidat dari teks dokumen (aturan otomatis). Tidak ada relasi dibuat sebelum Analis menekan Usulkan.
+function Candidates({ docId, ctx }: { docId: string; ctx: Ctx }) {
+  const [rows, reload] = useLoad<Candidate[]>(() => api(`/corpus/documents/${docId}/relationship-candidates`), [docId], ctx.notify);
+  const { run, busy } = useAction(ctx.notify, reload);
+  return <section className="panel">
+    <h2>Kandidat relasi dari teks</h2>
+    {rows === null ? <div>Memuat…</div> : rows.length ? <ul className="list">{rows.map((c, i) => <li key={i}>
+      <div className="title">{c.relation_type} → {c.target_number}</div>
+      <div className="sub">{MATCH[c.match_status] || c.match_status}{c.blocked_reason ? ` · tidak bisa diusulkan (${c.blocked_reason})` : ""}</div>
+      <div className="small muted">Bukti: {c.evidence}</div>
+      {c.proposal && canDo(ctx.me.role, "relationship", "C") && <button className="btn sm" disabled={busy}
+        onClick={() => run(() => api("/corpus/relationships", { body: c.proposal }), "Usulan relasi diajukan. Muat ulang halaman untuk melihatnya.")}>Usulkan</button>}
+    </li>)}</ul> : <Empty>Tidak ada kandidat terdeteksi.</Empty>}
+  </section>;
 }
