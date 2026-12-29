@@ -23,3 +23,10 @@ def test_report_and_bad_file(tmp_path, capsys):
 
 def test_empty_folder(tmp_path):
     assert eval_pdf.main(str(tmp_path)) == 1
+
+
+def test_compare_with_reference():
+    result = eval_pdf.inspect(TEXT)
+    out = eval_pdf.compare(result, {"pasal": {"MODIFIED": ["1", "9"]}})
+    assert "COCOK: 1/2" in out and "Pasal 9 acuan MODIFIED, aplikasi tidak terbaca" in out
+    assert "berlebih: Pasal 4 DELETED" in out

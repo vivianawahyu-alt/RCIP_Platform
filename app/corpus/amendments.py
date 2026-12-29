@@ -9,7 +9,9 @@ from app.corpus.diff_engine import compare_texts
 
 # awal butir: "1. Ketentuan ...", "2. Di antara ...", "3. Pasal 6 dihapus."
 # \s+ : pada teks hasil ekstraksi PDF, nomor butir bisa berdiri di baris sendiri
-_ITEM = re.compile(r"^[ \t]*\d+\.\s+(?=(?:Ketentuan|Di[ \t]?antara|Pasal|BAB|Judul|Penjelasan)\b)", re.M)
+# "Paragraf" dan "Bagian" harus diikuti nomor/urutan, agar rincian definisi biasa tidak dianggap butir
+_ITEM = re.compile(r"^[ \t]*\d+\.\s+(?=(?:Ketentuan|Di[ \t]?antara|Pasal|BAB|Judul|Penjelasan|Paragraf\s+\d+"
+                   r"|Bagian\s+Ke[a-z]+)\b)", re.M)
 # judul pasal yang berdiri sendiri di satu baris
 _HEAD = re.compile(r"^[ \t]*Pasal[ \t]+(\d+[A-Z]?)[ \t]*$", re.M)
 _DELETE = re.compile(r"^(?:Ketentuan\s+)?Pasal\s+(\d+[A-Z]?)\s+dihapus\s*[.;]?$", re.I)
@@ -35,6 +37,13 @@ def _clean(text: str) -> str:
     return _INLINE_LINK.sub("", _WATERMARK.sub("", _PAGE.sub("", text))).strip()
 
 
+def _headings(text: str) -> list:
+    """Judul pasal dalam satu butir. Judul kedua dst. hanya sah sesudah kalimat selesai: "... dimaksud dalam\\n
+    Pasal 141" adalah rujukan yang terpotong baris, dan menganggapnya judul akan memotong pasal sebelumnya."""
+    found = list(_HEAD.finditer(text))
+    return found[:1] + [h for h in found[1:] if re.search(r"\.[\"”]?$", text[:h.start()].rstrip())]
+
+
 def _op(action: str, number, new_text, instruction: str) -> dict:
     return {"action": action, "provision": f"Pasal {number}" if number else None,
             "new_text": new_text, "instruction": " ".join(instruction.split())}
@@ -46,11 +55,37 @@ _NESTED = re.compile(r"\bPasal\s+\d+[A-Z]?\b.*?\bangka\s+\d+[a-z]?\s+dalam\s+Pas
                      r"|\bangka\s+\d+[a-z]?\s+dalam\s+Pasal\s+\d+.*?\bdisisipkan\b.*?\bangka\b", re.I)
 
 
+def _single(text: str) -> list[dict]:
+    """Peraturan yang hanya mengubah satu hal ditulis tanpa nomor butir. Selain pola yang pasti → NEEDS_REVIEW."""
+    flat = " ".join(text.split())
+    if not re.search(r"\b(diubah|disisipkan|dihapus|ditambahkan)\b", flat, re.I):
+        return []
+    heads = _headings(text)
+    lead = " ".join(text[:heads[0].start() if heads else len(text)].split())
+    unread = [_op("NEEDS_REVIEW", None, None, lead[:300])]
+    if _NESTED.search(lead):
+        return unread
+    if not heads:
+        m = re.search(r"\bKetentuan\s+Pasal\s+(\d+[A-Z]?)\b.*\bdihapus\s*\.?$", flat, re.I)
+        return [_op("DELETED", m.group(1), None, flat)] if m else unread
+    number = heads[0].group(1)
+    body = text[heads[0].end():].strip()
+    if len(heads) != 1 or not body or not re.search(r"\b(diubah sebagai berikut|berbunyi)\b", lead, re.I):
+        return unread
+    if re.search(r"\bdisisipkan\b.*\byakni\s+Pasal\s+" + number + r"\b", lead, re.I):
+        return [_op("ADDED", number, body, lead)]
+    if re.search(r"\bKetentuan\s+Pasal\s+" + number + r"\b.*\bdiubah\b", lead, re.I):
+        return [_op("MODIFIED", number, body, lead)]
+    return unread
+
+
 def parse_amendments(pasal_one: str) -> list[dict]:
     """Daftar operasi: action = MODIFIED | ADDED | DELETED | NEEDS_REVIEW."""
     pasal_one = _clean(pasal_one)
     starts = [m.end() for m in _ITEM.finditer(pasal_one)]
     marks = [m.start() for m in _ITEM.finditer(pasal_one)]
+    if not starts:
+        return _single(pasal_one)
     ops = []
     for i, start in enumerate(starts):
         item = pasal_one[start:marks[i + 1] if i + 1 < len(marks) else len(pasal_one)].strip()
@@ -66,7 +101,7 @@ def parse_amendments(pasal_one: str) -> list[dict]:
         if m := _EXPLAIN_ONLY.match(flat):
             ops.append(_op("UNCHANGED", m.group(1), None, flat))
             continue
-        heads = list(_HEAD.finditer(item))
+        heads = _headings(item)
         if not heads or not re.search(r"\bberbunyi\b", item[:heads[0].start()], re.I):
             ops.append(_op("NEEDS_REVIEW", None, None, flat[:300]))
             continue
