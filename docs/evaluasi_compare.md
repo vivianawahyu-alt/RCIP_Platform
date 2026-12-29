@@ -9,7 +9,11 @@ Diperbarui 29 Desember 2026, kode `eea0d30`.
 | POJK 20/2024 | Jenis perubahan per butir | 6/6 | belum dicatat | Dicocokkan dengan teks Pasal I hasil ekstraksi |
 | POJK 23/2025 | Jenis perubahan per pasal | 59/59 | 22 butir | Belum diverifikasi manusia |
 | POJK 25/2025 | Jenis perubahan per pasal | 1/1 | 0 | Belum diverifikasi manusia |
+| POJK 29/2025 (uji pertama, data baru) | Jenis perubahan per pasal | 37/37 pasal ditemukan, 3 instruksi palsu (Pasal 141, 173, dan 157 ganda) dari 40 | 6 butir | Disusun sebelum aplikasi membaca; belum diverifikasi manusia |
 | POJK 35/2025 | Perubahan bersarang | 2 terbaca | 45 butir | Tidak ada acuan |
+
+Instruksi palsu pada POJK 29/2025 berasal dari rujukan "Pasal N" yang terpotong baris, yang juga memotong teks pasal
+sebelumnya. Sudah diperbaiki sesudah uji pertama, sehingga hasil ulang dokumen ini bukan lagi uji pada data baru.
 
 ## Cara mengulang
 

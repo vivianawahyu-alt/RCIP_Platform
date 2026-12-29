@@ -13,3 +13,11 @@ peraturan-ojk-no-23-tahun-2025.pdf:
                "101", "102", "105", "108", "109", "114", "115", "116", "118", "130"]
     ADDED: ["3A", "21A", "24A", "26A", "32A", "34A", "39A", "51A", "56A", "87A", "129A"]
     DELETED: ["5", "6", "7", "12", "88", "104"]
+# Disusun sebelum aplikasi membaca dokumen ini (uji pada data baru). Tabel Lampiran, Bab, dan Bagian tidak dicantumkan.
+peraturan-ojk-no-29-tahun-2025.pdf:
+  diverifikasi: false
+  pasal:
+    MODIFIED: ["47", "52", "56", "62", "63", "65", "75", "115", "116", "122", "142", "152", "157", "167", "170",
+               "174", "182", "187", "189", "191", "226", "240", "243"]
+    ADDED: ["42A", "53A", "55A", "56A", "65A", "159A", "159B", "172A", "228A", "228B", "228C", "249A"]
+    DELETED: ["54", "236"]

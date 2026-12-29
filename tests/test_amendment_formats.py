@@ -62,3 +62,16 @@ def test_paragraph_items_do_not_leak_into_previous_article():
     ops = parse_amendments(text)
     assert [o["action"] for o in ops] == ["MODIFIED", "NEEDS_REVIEW", "NEEDS_REVIEW"]
     assert ops[0]["new_text"] == "Bank wajib memantau."
+
+
+def test_wrapped_reference_is_not_a_new_article():
+    """Kasus dari POJK 29/2025: rujukan yang jatuh sendirian di satu baris."""
+    ops = parse_amendments("1.\nKetentuan Pasal 142 diubah sehingga berbunyi sebagai berikut:\nPasal 142\n"
+                           "Kegiatan usaha sebagaimana dimaksud dalam\nPasal 141\ndilaksanakan dengan akad.")
+    assert [(o["provision"], o["new_text"].endswith("dengan akad.")) for o in ops] == [("Pasal 142", True)]
+
+
+def test_two_inserted_articles_are_still_read():
+    ops = parse_amendments("1.\nDi antara Pasal 1 dan Pasal 2 disisipkan 2 (dua) pasal, yakni Pasal 1A dan Pasal 1B "
+                           "sehingga berbunyi sebagai berikut:\nPasal 1A\nBank wajib melapor.\n\nPasal 1B\nBank wajib mencatat.")
+    assert [(o["action"], o["provision"]) for o in ops] == [("ADDED", "Pasal 1A"), ("ADDED", "Pasal 1B")]

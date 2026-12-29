@@ -37,6 +37,13 @@ def _clean(text: str) -> str:
     return _INLINE_LINK.sub("", _WATERMARK.sub("", _PAGE.sub("", text))).strip()
 
 
+def _headings(text: str) -> list:
+    """Judul pasal dalam satu butir. Judul kedua dst. hanya sah sesudah kalimat selesai: "... dimaksud dalam\\n
+    Pasal 141" adalah rujukan yang terpotong baris, dan menganggapnya judul akan memotong pasal sebelumnya."""
+    found = list(_HEAD.finditer(text))
+    return found[:1] + [h for h in found[1:] if re.search(r"\.[\"”]?$", text[:h.start()].rstrip())]
+
+
 def _op(action: str, number, new_text, instruction: str) -> dict:
     return {"action": action, "provision": f"Pasal {number}" if number else None,
             "new_text": new_text, "instruction": " ".join(instruction.split())}
@@ -53,7 +60,7 @@ def _single(text: str) -> list[dict]:
     flat = " ".join(text.split())
     if not re.search(r"\b(diubah|disisipkan|dihapus|ditambahkan)\b", flat, re.I):
         return []
-    heads = list(_HEAD.finditer(text))
+    heads = _headings(text)
     lead = " ".join(text[:heads[0].start() if heads else len(text)].split())
     unread = [_op("NEEDS_REVIEW", None, None, lead[:300])]
     if _NESTED.search(lead):
@@ -94,7 +101,7 @@ def parse_amendments(pasal_one: str) -> list[dict]:
         if m := _EXPLAIN_ONLY.match(flat):
             ops.append(_op("UNCHANGED", m.group(1), None, flat))
             continue
-        heads = list(_HEAD.finditer(item))
+        heads = _headings(item)
         if not heads or not re.search(r"\bberbunyi\b", item[:heads[0].start()], re.I):
             ops.append(_op("NEEDS_REVIEW", None, None, flat[:300]))
             continue
