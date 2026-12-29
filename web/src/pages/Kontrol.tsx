@@ -132,11 +132,27 @@ function ControlDetail({ id, ctx, active, owners, onChange }: { id: string; ctx:
 export function EvidenceRow({ e, ctx, onDone }: { e: Evidence; ctx: Ctx; onDone: () => void }) {
   const [why, setWhy] = useState("");
   const { run, busy } = useAction(ctx.notify, onDone);
+  const [hint, setHint] = useState<any>(null);
+  const analyze = () => api(`/compliance/evidence/${e.id}/analysis`).then(setHint).catch(x => ctx.notify("error", x.message));
+  const label: Record<string, string> = { ADA_INDIKASI: "Ada indikasi sesuai", INDIKASI_LEMAH: "Indikasi lemah", TIDAK_ADA_INDIKASI: "Tidak ada indikasi sesuai", TIDAK_TERBACA: "Isi berkas tidak terbaca" };
   const review = (outcome: string) => run(() => api(`/compliance/evidence/${e.id}/review`, { body: { outcome, rationale: why } }), outcome === "ACCEPTED" ? "Bukti diterima dan kini tidak dapat diubah." : "Bukti ditolak.");
   return <div className="evidence">
     <div className="grow"><b>{e.filename}</b> <Status s={e.state} />
       <div className="small muted">{e.description ? `${e.description} · ` : ""}{e.uploaded_by} · {fmtDate(e.uploaded_at)} · sha256 {e.sha256.slice(0, 10)}…</div>
       {e.review_rationale && <div className="small">Tinjauan {e.reviewed_by}: {e.review_rationale}</div>}
+      {can(ctx.me.role, "evidence_review") && <div style={{ marginTop: 6 }}>
+        <button className="btn sm ghost" onClick={analyze}>Periksa kesesuaian</button>
+        {hint && <div className="small">
+          <div className="muted">Saran berbasis kata kunci, bukan AI. Keputusan tetap di tangan Anda.</div>
+          {!hint.items.length && <div>Belum ada kewajiban yang dipetakan ke kontrol ini.</div>}
+          {hint.items.map((i: any) => <div key={i.obligation_id} style={{ marginTop: 4 }}>
+            <b>{label[i.status]}</b>: {i.obligation}
+            {i.expected_evidence && <div>Bukti yang diharapkan: {i.expected_evidence}{i.expected_source === "SARAN" ? " (saran)" : ""}</div>}
+            {i.matched.length > 0 && <div>Kata ditemukan: {i.matched.join(", ")}</div>}
+            {i.status !== "TIDAK_TERBACA" && i.missing.length > 0 && <div className="muted">Belum ditemukan: {i.missing.join(", ")}</div>}
+          </div>)}
+        </div>}
+      </div>}
       {can(ctx.me.role, "evidence_review") && e.state === "SUBMITTED" && <div className="row" style={{ marginTop: 6 }}>
         <input className="grow" value={why} onChange={x => setWhy(x.target.value)} placeholder="Rasional tinjauan (wajib)" />
         <button className="btn sm primary" disabled={busy || !why.trim()} onClick={() => review("ACCEPTED")}>Terima</button>

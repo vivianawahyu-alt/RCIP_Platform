@@ -14,7 +14,9 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.compliance.common import get_or_404, iso, now, require_text, sid, today, user_names
-from app.compliance.models import Control, Evidence, Finding, Obligation, RemediationAction
+from app.compliance.evidence_check import check, read_evidence_text
+from app.compliance.models import (Control, Evidence, Finding, Obligation, ObligationControlMap,
+                                    RemediationAction)
 from app.corpus.models import Document, DocumentVersion, Provision, ProvisionVersion
 from app.platform.governance import audit, record_approval
 from app.platform.models import AppUser, Approval, AuditEvent
@@ -400,6 +402,31 @@ def review_evidence(eid: str, body: EvidenceReviewIn, db: Session = Depends(get_
           after={"state": body.outcome, "rationale": rationale})
     db.commit()
     return ResponseWrapper(data={"id": str(ev.id), "state": ev.state})
+
+
+@router.get("/evidence/{eid}/analysis", response_model=ResponseWrapper[dict])
+def analyze_evidence(eid: str, db: Session = Depends(get_db), _: AppUser = Depends(EVIDENCE_REVIEW)):
+    """Butir 15: saran untuk peninjau. Baca saja; keputusan tetap lewat /review."""
+    ev = get_or_404(db, Evidence, eid)
+    if ev.control_id:
+        stmt = select(Obligation).join(ObligationControlMap, ObligationControlMap.obligation_id == Obligation.id) \
+            .where(ObligationControlMap.control_id == ev.control_id).order_by(Obligation.created_at)
+        obligations = db.scalars(stmt).all()
+    else:
+        action = db.get(RemediationAction, ev.remediation_action_id)
+        finding = db.get(Finding, action.finding_id)
+        obligations = [db.get(Obligation, finding.obligation_id)]
+    data = get_object(ev.object_key)
+    if data is None:
+        raise AppError(404, "OBJECT_NOT_STORED", "Berkas bukti tidak ditemukan di penyimpanan")
+    text = read_evidence_text(ev.filename, data)
+    items = []
+    for o in obligations:
+        summary = o.plain_language_summary or o.original_text
+        items.append({"obligation_id": str(o.id), "obligation": summary,
+                      **check(summary, o.required_evidence, text)})
+    return ResponseWrapper(data={"evidence_id": str(ev.id), "origin": "RULES", "readable": bool(text),
+                                 "items": items})
 
 
 @router.get("/evidence/{eid}/download")

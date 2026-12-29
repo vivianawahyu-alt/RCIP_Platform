@@ -11,3 +11,9 @@ def test_page_numbers_do_not_count_as_changes():
     ops = parse_amendments("1. Ketentuan Pasal 6 diubah sehingga berbunyi sebagai berikut:\nPasal 6\n"
                            "Bank wajib melakukan\n- 5 -\npemantauan.")
     assert preview_changes({"Pasal 6": "Bank wajib melakukan\npemantauan."}, ops)[0]["action"] == "UNCHANGED"
+
+
+def test_jdih_watermark_is_not_part_of_the_article():
+    ops = parse_amendments("1.\nKetentuan Pasal 6 diubah sehingga berbunyi sebagai berikut:\nPasal 6\n"
+                           "Bank wajib memantau.\nhttps://jdih.ojk.go.id/\n")
+    assert ops[0]["new_text"] == "Bank wajib memantau."

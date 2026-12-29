@@ -15,13 +15,14 @@ from app.compliance.common import get_or_404, iso, now, require_text, sid, user_
 from app.compliance.legal_position import legal_position_view, record_legal_position
 from app.compliance.models import ApplicabilityDecision, Control, Obligation, ObligationControlMap
 from app.corpus.models import (Change, ChangeSet, Document, DocumentVersion, Provision, ProvisionVersion, Relationship,
-                               TaxonomyLabel)
+                               TaxonomyLabel, CompareResult)
+from app.corpus.status_provenance import record_document_status_change
 from app.ai.gateway import summarize_changes
 from app.corpus.amendments import parse_amendments, preview_changes, untouched_provisions
 from app.corpus.summary import rule_point
 from app.corpus.proposals import relationship_candidates
 from app.platform.governance import audit, enforce_maker_checker, record_approval
-from app.platform.models import AppUser, Outbox
+from app.platform.models import AppUser, AuditEvent, Outbox
 from app.platform.permissions import require
 from app.shared.database import get_db
 from app.shared.errors import AppError
@@ -279,6 +280,63 @@ def changeset_summary(cs_id: str, db: Session = Depends(get_db), user: AppUser =
     return ResponseWrapper(data=result)
 
 
+# ---------- butir 6: simpan rincian hasil compare ----------
+COMPARE_METHOD = "rules-v1"  # naikkan bila aturan diff/parser berubah
+
+
+def _result_dto(row: CompareResult, cs: ChangeSet) -> dict:
+    return {"id": str(row.id), "change_set_id": str(cs.id), "base_version_id": str(cs.base_version_id),
+            "new_version_id": str(cs.new_version_id), "status": row.status, "method_version": row.method_version,
+            "items": row.items, "created_at": iso(row.created_at), "created_by": sid(row.created_by)}
+
+
+def _latest_result(db: Session, cs_id):
+    return db.scalar(select(CompareResult).where(CompareResult.change_set_id == cs_id)
+                     .order_by(CompareResult.created_at.desc()).limit(1))
+
+
+@router.post("/changesets/{cs_id}/results", response_model=ResponseWrapper[dict])
+def save_compare_result(cs_id: str, db: Session = Depends(get_db), user: AppUser = Depends(CHANGE_MAKER)):
+    """Menyimpan snapshot hasil compare. Hasil yang sama tidak disimpan dua kali."""
+    cs = get_or_404(db, ChangeSet, cs_id)
+
+    def pv_ids(version_id) -> dict[str, str]:
+        rows = db.execute(select(Provision.number_label, ProvisionVersion.id)
+                          .join(Provision, Provision.id == ProvisionVersion.provision_id)
+                          .where(ProvisionVersion.document_version_id == version_id,
+                                 Provision.provision_type != "PENJELASAN")).all()
+        return {label: str(pv) for label, pv in rows}
+
+    base, new = pv_ids(cs.base_version_id), pv_ids(cs.new_version_id)
+    # lintas dokumen: rincian penuh dari pratinjau; antarversi: dari daftar Change
+    source = _amendment_items(db, cs) if cs.is_cross_document else _summary_items(db, cs)
+    items = [{**i, "base_provision_version_id": base.get(i.get("provision")),
+              "new_provision_version_id": new.get("Pasal I" if cs.is_cross_document else i.get("provision"))}
+             for i in source]
+    status = "NEEDS_REVIEW" if (cs.is_cross_document and not items) or \
+        any(i["action"] == "NEEDS_REVIEW" for i in items) else "COMPLETE"
+    last = _latest_result(db, cs.id)
+    if last and (last.items, last.status, last.method_version) == (items, status, COMPARE_METHOD):
+        return ResponseWrapper(data=_result_dto(last, cs))
+    row = CompareResult(change_set_id=cs.id, status=status, method_version=COMPARE_METHOD, items=items,
+                        created_by=user.id)
+    db.add(row)
+    db.flush()
+    audit(db, user.id, "COMPARE_RESULT_SAVED", "change_set", cs.id,
+          after={"result_id": str(row.id), "status": status, "items": len(items), "method": COMPARE_METHOD})
+    db.commit()
+    return ResponseWrapper(data=_result_dto(row, cs))
+
+
+@router.get("/changesets/{cs_id}/results", response_model=ResponseWrapper[dict])
+def get_compare_result(cs_id: str, db: Session = Depends(get_db), _: AppUser = Depends(CHANGE_READ)):
+    cs = get_or_404(db, ChangeSet, cs_id)
+    row = _latest_result(db, cs.id)
+    if row is None:
+        raise AppError(404, "RESULT_NOT_FOUND", "Hasil compare belum disimpan")
+    return ResponseWrapper(data=_result_dto(row, cs))
+
+
 @router.get("/changesets/{cs_id}/affected", response_model=ResponseWrapper[dict])
 def affected_objects(cs_id: str, db: Session = Depends(get_db), _: AppUser = Depends(CHANGE_READ)):
     """Daftar tinjau: kewajiban dan kontrol yang bersitasi ke pasal yang berubah. Baca-saja, tidak menandai apa pun."""
@@ -475,6 +533,8 @@ ACTIVE_REL = ("PROPOSED", "REVISION_REQUESTED", "CONFIRMED")
 # Relasi yang masih boleh disunting/dihapus Analis (sebelumnya nama ini dipakai tetapi belum didefinisikan → error 500)
 REL_EDITABLE = {"PROPOSED", "REVISION_REQUESTED"}
 STATUS_CHANGING = {"AMENDS", "REVOKES", "PARTIALLY_REVOKES", "SUPERSEDES"}
+# relasi terkonfirmasi yang memicu compare lintas dokumen (REFERS_TO dan IMPLEMENTS tidak)
+COMPARE_TYPES = STATUS_CHANGING
 
 
 # FR-RKM-009 krit. 2: relasi invers dibentuk otomatis (diturunkan saat dibaca, sehingga selalu konsisten)
@@ -513,13 +573,14 @@ def _affected(db: Session, ids: list[str], target_document_id) -> list[str]:
     return out
 
 
-def _check_cycle(db: Session, source_id, target_id, relation_type: str, exclude_id=None) -> None:
+def _check_cycle(db: Session, source_id, target_id, relation_type: str, exclude_id=None,
+                 states=ACTIVE_REL) -> None:
     """FR-RKM-009 (b) & E4.1: A REVOKES B ditolak bila B sudah tercatat mengubah/mencabut/menggantikan A."""
     if relation_type not in STATUS_CHANGING:
         return
     q = select(Relationship).where(Relationship.source_document_id == target_id,
                                    Relationship.target_document_id == source_id,
-                                   Relationship.relation_type.in_(STATUS_CHANGING), Relationship.state.in_(ACTIVE_REL))
+                                   Relationship.relation_type.in_(STATUS_CHANGING), Relationship.state.in_(states))
     if exclude_id:
         q = q.where(Relationship.id != exclude_id)
     cyc = db.scalars(q).first()
@@ -560,6 +621,31 @@ def _validate_relationship_target_status(target, relation_type: str):
     return None
 
 
+def _lock_pair(db: Session, source_id, target_id) -> None:
+    """Antrekan perubahan relasi pada pasangan dokumen yang sama (dua arah) sampai transaksi selesai."""
+    a, b = sorted((str(source_id).lower(), str(target_id).lower()))
+    db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"relation:{a}:{b}"))))
+
+
+def _locked_relationship(db: Session, rid: str) -> Relationship:
+    """Ambil relasi, kunci pasangannya, lalu muat ulang agar status yang dipakai adalah yang terbaru."""
+    r = get_or_404(db, Relationship, rid)
+    _lock_pair(db, r.source_document_id, r.target_document_id)
+    r = db.get(Relationship, r.id, populate_existing=True)
+    if r is None:  # dihapus permintaan lain selagi menunggu kunci
+        raise AppError(404, "NOT_FOUND", "Relasi tidak ditemukan")
+    return r
+
+
+def _check_duplicate(db: Session, source_id, target_id, relation_type: str, citation_id: Optional[str],
+                     exclude_id=None, states=ACTIVE_REL) -> None:
+    """Hanya relasi identik (pasal penetap sama) ditolak; pasal penetap berbeda tetap boleh."""
+    for dup in _active_duplicate(db, source_id, target_id, relation_type):
+        if dup.id != exclude_id and dup.state in states and sid(dup.citing_provision_version_id) == citation_id:
+            raise AppError(409, "DUPLICATE_RELATION", f"Relasi yang sama sudah ada (status {dup.state})",
+                           {"relationship_id": str(dup.id)})
+
+
 @router.get("/documents/{doc_id}/relationship-candidates", response_model=ResponseWrapper[list])
 def list_relationship_candidates(doc_id: str, db: Session = Depends(get_db), _: AppUser = Depends(REL_READ)):
     """Saran usulan relasi dari teks dokumen. Baca-saja; pengajuan tetap lewat POST /relationships."""
@@ -589,7 +675,7 @@ def propose_relationship(
         db, body.citing_provision_version_id
     )
 
-    get_or_404(db, Document, body.source_document_id)
+    source = get_or_404(db, Document, body.source_document_id)
     target = get_or_404(db, Document, body.target_document_id)
 
     if body.relation_type not in REL_TYPES:
@@ -598,15 +684,13 @@ def propose_relationship(
     if body.source_document_id == body.target_document_id:
         raise AppError(422, "SELF_RELATION", "Dokumen tidak dapat berelasi dengan dirinya sendiri")
 
+    _lock_pair(db, source.id, target.id)  # cek dan simpan harus satu rangkaian
+    db.refresh(target)
     warning = _validate_relationship_target_status(
         target, body.relation_type
     )
-    _check_cycle(db, body.source_document_id, body.target_document_id, body.relation_type)
-    # hanya usulan yang identik (pasal penetap sama) ditolak; pasal penetap berbeda tetap boleh diajukan
-    for dup in _active_duplicate(db, body.source_document_id, body.target_document_id, body.relation_type):
-        if sid(dup.citing_provision_version_id) == citation_id:
-            raise AppError(409, "DUPLICATE_RELATION", f"Relasi yang sama sudah ada (status {dup.state})",
-                           {"relationship_id": str(dup.id)})
+    _check_cycle(db, source.id, target.id, body.relation_type)
+    _check_duplicate(db, source.id, target.id, body.relation_type, citation_id)
     _check_citation_from_source(db, citation_id, body.source_document_id)
     affected = _affected(db, body.affected_provision_version_ids, body.target_document_id)
 
@@ -617,7 +701,8 @@ def propose_relationship(
         citing_provision_version_id=citation_id,
         note=body.note,
         affected_provisions=affected,
-        proposed_by=user.id
+        proposed_by=user.id,
+        last_edited_by=user.id
     )
 
     db.add(r)
@@ -647,7 +732,7 @@ class RelationshipUpdateIn(BaseModel):
 def update_relationship(rid: str, body: RelationshipUpdateIn, db: Session = Depends(get_db),
                         user: AppUser = Depends(REL_UPDATE)):
     """Relasi regulasi: hanya Analis yang menyunting, selama masih diajukan atau sedang direvisi."""
-    r = get_or_404(db, Relationship, rid)
+    r = _locked_relationship(db, rid)
     if r.state not in REL_EDITABLE:
         raise AppError(409, "INVALID_STATE", f"Relasi berstatus {r.state}; hanya relasi yang diajukan/direvisi yang dapat disunting")
     citation_id = _validate_relationship_citation(
@@ -656,12 +741,21 @@ def update_relationship(rid: str, body: RelationshipUpdateIn, db: Session = Depe
     if body.citing_provision_version_id is not None
     else str(r.citing_provision_version_id) if r.citing_provision_version_id else None
     )
-    before = {"relation_type": r.relation_type, "note": r.note, "citing": sid(r.citing_provision_version_id)}
+    before = {"relation_type": r.relation_type, "note": r.note, "citing": sid(r.citing_provision_version_id),
+              "affected_provisions": list(r.affected_provisions or []),
+              "last_edited_by": sid(r.last_edited_by)}
     if body.relation_type is not None:
         if body.relation_type not in REL_TYPES:  # sama dengan jenis yang boleh diusulkan (termasuk SUPERSEDES)
             raise AppError(422, "BAD_RELATION_TYPE", "relation_type tidak dikenal")
-        _check_cycle(db, r.source_document_id, r.target_document_id, body.relation_type, exclude_id=r.id)
-        r.relation_type = body.relation_type
+    new_type = body.relation_type or r.relation_type
+    type_changed = new_type != r.relation_type
+    # status target hanya dicek bila jenis berubah, agar catatan usulan lama tetap dapat disunting
+    if type_changed:
+        _validate_relationship_target_status(db.get(Document, r.target_document_id), new_type)
+        _check_cycle(db, r.source_document_id, r.target_document_id, new_type, exclude_id=r.id)
+    if type_changed or (citation_id and citation_id != sid(r.citing_provision_version_id)):
+        _check_duplicate(db, r.source_document_id, r.target_document_id, new_type, citation_id, exclude_id=r.id)
+    r.relation_type = new_type
     if body.citing_provision_version_id is not None:
         _check_citation_from_source(db, citation_id, r.source_document_id)
         r.citing_provision_version_id = citation_id
@@ -669,8 +763,18 @@ def update_relationship(rid: str, body: RelationshipUpdateIn, db: Session = Depe
         r.affected_provisions = _affected(db, body.affected_provision_version_ids, r.target_document_id)
     if body.note is not None:
         r.note = body.note
+    content_changed = (
+        r.relation_type != before["relation_type"]
+        or sid(r.citing_provision_version_id) != before["citing"]
+        or r.note != before["note"]
+        or list(r.affected_provisions or []) != before["affected_provisions"]
+    )
+    if content_changed:
+        r.last_edited_by = user.id
     audit(db, user.id, "RELATIONSHIP_UPDATED", "relationship", r.id, before=before,
-          after={"relation_type": r.relation_type, "note": r.note, "citing": sid(r.citing_provision_version_id)})
+          after={"relation_type": r.relation_type, "note": r.note, "citing": sid(r.citing_provision_version_id),
+                 "affected_provisions": list(r.affected_provisions or []),
+                 "last_edited_by": sid(r.last_edited_by)})
     db.commit()
     return ResponseWrapper(data={"id": str(r.id), "state": r.state})
 
@@ -678,7 +782,7 @@ def update_relationship(rid: str, body: RelationshipUpdateIn, db: Session = Depe
 @router.delete("/relationships/{rid}", response_model=ResponseWrapper[dict])
 def delete_relationship(rid: str, db: Session = Depends(get_db), user: AppUser = Depends(REL_DELETE)):
     """Relasi regulasi: D = Analis. Hanya usulan (PROPOSED); relasi CONFIRMED sudah mengubah status dokumen → tidak boleh hilang."""
-    r = get_or_404(db, Relationship, rid)
+    r = _locked_relationship(db, rid)
     if r.state not in REL_EDITABLE:
         raise AppError(409, "INVALID_STATE", f"Relasi berstatus {r.state}; hanya usulan yang belum diputuskan yang dapat dihapus")    
     audit(db, user.id, "RELATIONSHIP_DELETED", "relationship", r.id,
@@ -697,7 +801,7 @@ def confirm_relationship(
 ):
     """Konfirmasi relasi mengubah status dokumen."""
     r = _relationship(db, rid, {"PROPOSED"})
-    enforce_maker_checker(user.id, r.proposed_by)
+    enforce_maker_checker(user.id, r.proposed_by, r.last_edited_by)
 
     _validate_relationship_citation(
         db,
@@ -709,9 +813,16 @@ def confirm_relationship(
     if target is None:
         raise AppError(404, "DOCUMENT_NOT_FOUND", "Dokumen target tidak ditemukan")
 
+    db.refresh(target)
     warning = _validate_relationship_target_status(
         target, r.relation_type
     )
+    # hanya dibandingkan dengan yang sudah sah: dua usulan yang bertentangan tidak saling mengunci,
+    # Manajer mengesahkan salah satu lalu yang lain ditolak di sini
+    _check_cycle(db, r.source_document_id, r.target_document_id, r.relation_type, exclude_id=r.id,
+                 states=("CONFIRMED",))
+    _check_duplicate(db, r.source_document_id, r.target_document_id, r.relation_type,
+                     sid(r.citing_provision_version_id), exclude_id=r.id, states=("CONFIRMED",))
     if r.relation_type == "PARTIALLY_REVOKES" and not (r.affected_provisions or []):
         raise AppError(422, "SCOPE_REQUIRED", "PARTIALLY_REVOKES wajib memuat daftar pasal yang dicabut (FR-RKM-009)")
 
@@ -722,32 +833,50 @@ def confirm_relationship(
         "SUPERSEDES": "SUPERSEDED"
     }.get(r.relation_type)
 
-    # Konfirmasi relasi setelah seluruh validasi berhasil
+    # Approval record dan perubahan state berada dalam transaksi yang sama.
+    # Fallback editor ke maker diperlukan untuk proposal lama yang belum memiliki editor eksplisit.
+    maker_id = r.proposed_by
+    last_editor_id = r.last_edited_by or maker_id
+    if maker_id is None or last_editor_id is None:
+        raise AppError(409, "MAKER_IDENTITY_MISSING",
+                       "Identitas maker/editor proposal tidak lengkap; keputusan tidak dapat dicatat")
+    approval = record_approval(
+        db, object_type="relationship", object_id=r.id, control_point=ControlPoint.RELATIONSHIP,
+        maker_id=maker_id, last_editor_id=last_editor_id, checker_id=user.id,
+        outcome="APPROVED", reason=None,
+        snapshot={"state": r.state, "relation_type": r.relation_type,
+                  "source_document_id": str(r.source_document_id),
+                  "target_document_id": str(r.target_document_id),
+                  "citing_provision_version_id": sid(r.citing_provision_version_id),
+                  "note": r.note, "legal_note": r.legal_note,
+                  "affected_provisions": r.affected_provisions or []})
+    db.flush()  # pastikan approval tersimpan sebelum status relationship diubah; tetap satu transaksi
+    audit(db, user.id, "APPROVAL_RECORDED", "approval", approval.id,
+          after={"object_type": "relationship", "object_id": str(r.id),
+                 "control_point": ControlPoint.RELATIONSHIP, "outcome": "APPROVED"})
+
+    # Konfirmasi relasi setelah seluruh validasi dan pencatatan approval berhasil
     r.state = "CONFIRMED"
     r.confirmed_by = user.id
 
     if new_status:
-        before = target.status
-        target.status = new_status
-                # FR-RKM-010: dasar perubahan status = relasi yang dikonfirmasi Manajer (bukan override)
-        target.status_basis, target.status_justification, target.transitional_note = "RELATIONSHIP", None, None
-        target.status_changed_by, target.status_changed_at = user.id, func.now()
-        audit(
-            db,
-            user.id,
-            "DOCUMENT_STATUS_CHANGED",
-            "document",
-            target.id,
-            before={"status": before},
-            after={
-                "status": new_status,
-                "basis": "RELATIONSHIP",
-                "relationship_id": str(r.id)
-            }
+        status_event = record_document_status_change(
+            db, target, status_after=new_status, change_source="RELATIONSHIP", changed_by=user.id,
+            basis_after="RELATIONSHIP", justification_after=None, transitional_note_after=None,
+            relationship_id=r.id,
+            metadata={"relation_type": r.relation_type, "source_document_id": str(r.source_document_id)},
         )
+        if status_event is not None:
+            audit(
+                db, user.id, "DOCUMENT_STATUS_CHANGED", "document", target.id,
+                before={"status": status_event.status_before, "basis": status_event.basis_before},
+                after={"status": status_event.status_after, "basis": status_event.basis_after,
+                       "relationship_id": str(r.id), "provenance_event_id": str(status_event.id)},
+            )
 
-    audit(db, user.id, "RELATIONSHIP_CONFIRMED", "relationship", r.id)
-    cross = _cross_document_changeset(db, r, user.id) if r.relation_type == "AMENDS" else None
+    audit(db, user.id, "RELATIONSHIP_CONFIRMED", "relationship", r.id,
+          after={"approval_id": str(approval.id), "outcome": "APPROVED"})
+    cross = _cross_document_changeset(db, r, user.id) if r.relation_type in COMPARE_TYPES else None
     db.commit()
 
 
@@ -766,41 +895,46 @@ def _latest_published(db: Session, document_id):
 
 
 def _cross_document_changeset(db: Session, r: Relationship, actor_id) -> Optional[ChangeSet]:
-    """FR-RCI-001 (b) & krit. 3: AMENDS terkonfirmasi antar dua dokumen → ChangeSet CROSS_DOCUMENT
-    (versi dasar = dokumen yang diubah, pembanding = dokumen pengubah). Isinya ditinjau lewat pasal pengubah,
-    bukan diff seluruh dokumen."""
+    """Pasangan compare dari relasi terkonfirmasi (FR-RCI-001 b): dasar = versi terbit terbaru dokumen target,
+    pembanding = versi terbit terbaru dokumen sumber. Satu pasangan versi hanya punya satu ChangeSet lintas
+    dokumen; tiap relasi pemicunya tercatat di jejak audit."""
     base, new = _latest_published(db, r.target_document_id), _latest_published(db, r.source_document_id)
     if base is None or new is None:
-        return None
-    if db.scalar(select(ChangeSet).where(ChangeSet.base_version_id == base.id, ChangeSet.new_version_id == new.id)):
-        return None
-    cs = ChangeSet(base_version_id=base.id, new_version_id=new.id, trigger_type="RELATIONSHIP_AMENDS",
-                   is_cross_document=True, created_by=actor_id)
-    db.add(cs)
-    db.flush()
-    audit(db, actor_id, "CHANGESET_CREATED", "change_set", cs.id,
-          after={"trigger": "RELATIONSHIP_AMENDS", "cross_document": True, "relationship_id": str(r.id)})
+        return None  # ditunda: compare_after_publish membuatnya saat versi terbit tersedia
+    # dua permintaan bersamaan untuk pasangan yang sama diantrekan sampai transaksi selesai
+    db.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"compare:{base.id}:{new.id}"))))
+    trigger = f"RELATIONSHIP_{r.relation_type}"
+    link = {"trigger": trigger, "cross_document": True, "relationship_id": str(r.id)}
+    cs = db.scalar(select(ChangeSet).where(ChangeSet.base_version_id == base.id,
+                                           ChangeSet.new_version_id == new.id).limit(1))
+    if cs is None:
+        cs = ChangeSet(base_version_id=base.id, new_version_id=new.id, trigger_type=trigger,
+                       is_cross_document=True, created_by=actor_id)
+        db.add(cs)
+        db.flush()
+        audit(db, actor_id, "CHANGESET_CREATED", "change_set", cs.id, after=link)
+    elif not db.scalar(select(AuditEvent.id).where(
+            AuditEvent.object_type == "change_set", AuditEvent.object_id == cs.id,
+            AuditEvent.after_state["relationship_id"].astext == str(r.id)).limit(1)):
+        audit(db, actor_id, "CHANGESET_LINKED", "change_set", cs.id, after=link)
+        if r.relation_type == "AMENDS":  # label pasangan mengikuti relasi yang memuat perubahan isi
+            cs.trigger_type = trigger
     return cs
 
 
 def compare_after_publish(db: Session, document_id, actor_id) -> None:
-    """Relasi AMENDS bisa disetujui sebelum salah satu dokumen terbit; buat compare yang tertunda saat terbit.
-    Hanya bila pasangan dokumen itu belum pernah dibandingkan."""
+    """Dipanggil setiap versi terbit: evaluasi pasangan versi terbaru dari semua relasi terkonfirmasi dokumen ini
+    (compare yang tertunda, maupun versi baru pada salah satu pihak). Idempoten."""
     rels = db.scalars(select(Relationship).where(
-        Relationship.relation_type == "AMENDS", Relationship.state == "CONFIRMED",
-        (Relationship.source_document_id == document_id) | (Relationship.target_document_id == document_id))).all()
+        Relationship.relation_type.in_(COMPARE_TYPES), Relationship.state == "CONFIRMED",
+        (Relationship.source_document_id == document_id) | (Relationship.target_document_id == document_id))
+        .order_by(Relationship.created_at)).all()
     for r in rels:
-        def versions(doc_id):
-            return select(DocumentVersion.id).where(DocumentVersion.document_id == doc_id)
-        if not db.scalar(select(ChangeSet.id).where(
-                ChangeSet.is_cross_document.is_(True),
-                ChangeSet.base_version_id.in_(versions(r.target_document_id)),
-                ChangeSet.new_version_id.in_(versions(r.source_document_id))).limit(1)):
-            _cross_document_changeset(db, r, actor_id)
+        _cross_document_changeset(db, r, actor_id)
 
 
 def _relationship(db: Session, rid: str, allowed: set[str]) -> Relationship:
-    r = get_or_404(db, Relationship, rid)
+    r = _locked_relationship(db, rid)
     if r.state == "REVISION_REQUESTED" and "REVISION_REQUESTED" not in allowed:
         raise AppError(409, "REVISION_PENDING", "Analis sedang melakukan revisi; tunggu sampai relasi diajukan ulang")
     if r.state not in allowed:
@@ -816,10 +950,31 @@ class NoteIn(BaseModel):
 def reject_relationship(rid: str, body: ReasonIn, db: Session = Depends(get_db), user: AppUser = Depends(STATUS_APPROVE)):
     """Manajer menolak usulan relasi (alasan wajib); status dokumen tidak berubah. Pengusul tidak boleh memutuskan."""
     r = _relationship(db, rid, {"PROPOSED"})
-    enforce_maker_checker(user.id, r.proposed_by)
-    r.reject_reason, r.rejected_by, r.state = require_text(body.reason, "reason"), user.id, "REJECTED"
+    enforce_maker_checker(user.id, r.proposed_by, r.last_edited_by)
+    reason = require_text(body.reason, "reason")
+    maker_id = r.proposed_by
+    last_editor_id = r.last_edited_by or maker_id
+    if maker_id is None or last_editor_id is None:
+        raise AppError(409, "MAKER_IDENTITY_MISSING",
+                       "Identitas maker/editor proposal tidak lengkap; keputusan tidak dapat dicatat")
+    approval = record_approval(
+        db, object_type="relationship", object_id=r.id, control_point=ControlPoint.RELATIONSHIP,
+        maker_id=maker_id, last_editor_id=last_editor_id, checker_id=user.id,
+        outcome="REJECTED", reason=reason,
+        snapshot={"state": r.state, "relation_type": r.relation_type,
+                  "source_document_id": str(r.source_document_id),
+                  "target_document_id": str(r.target_document_id),
+                  "citing_provision_version_id": sid(r.citing_provision_version_id),
+                  "note": r.note, "legal_note": r.legal_note,
+                  "affected_provisions": r.affected_provisions or []})
+    db.flush()
+    audit(db, user.id, "APPROVAL_RECORDED", "approval", approval.id,
+          after={"object_type": "relationship", "object_id": str(r.id),
+                 "control_point": ControlPoint.RELATIONSHIP, "outcome": "REJECTED"})
+    r.reject_reason, r.rejected_by, r.state = reason, user.id, "REJECTED"
     audit(db, user.id, "RELATIONSHIP_REJECTED", "relationship", r.id, before={"state": "PROPOSED"},
-          after={"state": r.state, "reason": r.reject_reason})
+          after={"state": r.state, "reason": r.reject_reason, "approval_id": str(approval.id),
+                 "outcome": "REJECTED"})
     db.commit()
     return ResponseWrapper(data={"id": str(r.id), "state": r.state})
 
@@ -851,7 +1006,6 @@ def resubmit_relationship(rid: str, body: RelationshipUpdateIn, db: Session = De
                           user: AppUser = Depends(REL_UPDATE)):
     """Analis merevisi lalu mengajukan ulang: REVISION_REQUESTED → PROPOSED (kembali menunggu Manajer)."""
     r = _relationship(db, rid, {"REVISION_REQUESTED"})
-    _check_cycle(db, r.source_document_id, r.target_document_id, body.relation_type or r.relation_type, exclude_id=r.id)
     citation_id = _validate_relationship_citation(
     db,
     body.citing_provision_version_id
@@ -870,9 +1024,18 @@ def resubmit_relationship(rid: str, body: RelationshipUpdateIn, db: Session = De
         r.affected_provisions = _affected(db, body.affected_provision_version_ids, r.target_document_id)
     if body.note is not None:
         r.note = body.note
+    # diajukan ulang = diperiksa seperti usulan baru (galat membatalkan seluruh perubahan di atas)
+    with db.no_autoflush:
+        _validate_relationship_target_status(db.get(Document, r.target_document_id), r.relation_type)
+        _check_cycle(db, r.source_document_id, r.target_document_id, r.relation_type, exclude_id=r.id)
+        _check_duplicate(db, r.source_document_id, r.target_document_id, r.relation_type,
+                         sid(r.citing_provision_version_id), exclude_id=r.id)
     r.state = "PROPOSED"
+    # Maker awal tetap; penyunting terakhir adalah Analis yang mengajukan ulang.
+    r.last_edited_by = user.id
     audit(db, user.id, "RELATIONSHIP_RESUBMITTED", "relationship", r.id, before=before,
-          after={"state": r.state, "relation_type": r.relation_type, "citing": sid(r.citing_provision_version_id), "note": r.note})
+          after={"state": r.state, "relation_type": r.relation_type, "citing": sid(r.citing_provision_version_id),
+                 "note": r.note, "proposed_by": sid(r.proposed_by), "last_edited_by": sid(r.last_edited_by)})
     db.commit()
     return ResponseWrapper(data={"id": str(r.id), "state": r.state})
 

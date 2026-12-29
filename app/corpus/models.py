@@ -2,7 +2,9 @@ import uuid
 
 from datetime import datetime, timezone
 
-from sqlalchemy import BigInteger, Boolean, Column, Computed, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, func
+from sqlalchemy import (
+    BigInteger, Boolean, CheckConstraint, Column, Computed, Date, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, Numeric, String, Text, UniqueConstraint, func, text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 
 from app.shared.database import Base
@@ -33,10 +35,17 @@ class RegulatorySource(Base):
 
 class Document(Base):
     __tablename__ = "document"
-    __table_args__ = S
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["status_provenance_id", "id"],
+            ["corpus.document_status_history.id", "corpus.document_status_history.document_id"],
+            name="fk_document_status_provenance_same_document",
+        ),
+        S,
+    )
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     source_id = Column(UUID(as_uuid=True), ForeignKey("corpus.regulatory_source.id", ondelete="RESTRICT"), nullable=False)
-    canonical_number = Column(String, unique=True, nullable=False)
+    canonical_number = Column(String, nullable=False)  # unik per jenis instrumen (migrasi 021)
     instrument_type = Column(String, nullable=False)
     issuer = Column(String, nullable=False)
     title_id = Column(String, nullable=False)
@@ -47,6 +56,8 @@ class Document(Base):
     transitional_note = Column(Text)  # wajib untuk SUPERSEDED_WITH_TRANSITION
     status_changed_by = Column(UUID(as_uuid=True), ForeignKey("platform.app_user.id"))
     status_changed_at = Column(DateTime(timezone=True))
+    # Event provenance yang saat ini menjadi dasar status dokumen; NULL untuk data legacy.
+    status_provenance_id = Column(UUID(as_uuid=True), nullable=True)
     # waktu dokumen didaftarkan; dipakai untuk mengurutkan daftar korpus (terbaru di atas)
     created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
         # metadata katalog (migrasi 008) — semua boleh kosong
@@ -126,7 +137,7 @@ class ChangeSet(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     base_version_id = Column(UUID(as_uuid=True), ForeignKey("corpus.document_version.id", ondelete="RESTRICT"), nullable=False)
     new_version_id = Column(UUID(as_uuid=True), ForeignKey("corpus.document_version.id", ondelete="RESTRICT"), nullable=False)
-    # FR-RCI-001: pemicu (MANUAL | NEW_VERSION_PUBLISHED | RELATIONSHIP_AMENDS) dan penanda lintas dokumen
+    # FR-RCI-001: pemicu (MANUAL | NEW_VERSION_PUBLISHED | RELATIONSHIP_<jenis relasi>) dan penanda lintas dokumen
     trigger_type = Column(String, nullable=False, default="MANUAL")
     is_cross_document = Column(Boolean, nullable=False, default=False)
     created_by = Column(UUID(as_uuid=True), ForeignKey("platform.app_user.id"))
@@ -160,9 +171,36 @@ class Change(Base):
     impact = Column(JSONB, nullable=False, default=dict)
 
 
+class CompareResult(Base):
+    """Snapshot rincian hasil compare (butir 6). Hanya ditambah; tidak disunting."""
+    __tablename__ = "compare_result"
+    __table_args__ = S
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    change_set_id = Column(UUID(as_uuid=True), ForeignKey("corpus.change_set.id", ondelete="RESTRICT"), nullable=False)
+    status = Column(String, nullable=False)          # COMPLETE | NEEDS_REVIEW
+    method_version = Column(String, nullable=False)
+    items = Column(JSONB, nullable=False, default=list)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("platform.app_user.id"))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
 class Relationship(Base):
     __tablename__ = "relationship"
-    __table_args__ = S
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('PROPOSED', 'REVISION_REQUESTED', 'CONFIRMED', 'REJECTED', "
+            "'RETRACTED', 'SUPERSEDED_BY_CORRECTION')",
+            name="relationship_state_check",
+        ),
+        CheckConstraint(
+            "corrects_relationship_id IS NULL OR (corrects_relationship_id <> id "
+            "AND state IN ('CONFIRMED', 'RETRACTED', 'SUPERSEDED_BY_CORRECTION'))",
+            name="ck_relationship_correction_link",
+        ),
+        UniqueConstraint("corrects_relationship_id", name="uq_relationship_corrects"),
+        UniqueConstraint("id", "corrects_relationship_id", name="uq_relationship_id_corrects"),
+        S,
+    )
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     source_document_id = Column(UUID(as_uuid=True), ForeignKey("corpus.document.id", ondelete="RESTRICT"), nullable=False)
     target_document_id = Column(UUID(as_uuid=True), ForeignKey("corpus.document.id", ondelete="RESTRICT"), nullable=False)
@@ -171,6 +209,8 @@ class Relationship(Base):
     state = Column(String, nullable=False, default="PROPOSED")
     note = Column(Text)
     proposed_by = Column(UUID(as_uuid=True), ForeignKey("platform.app_user.id"))
+    # Penyunting isi proposal terakhir; tidak berubah hanya karena Legal Reviewer memberi catatan.
+    last_edited_by = Column(UUID(as_uuid=True), ForeignKey("platform.app_user.id"))
     confirmed_by = Column(UUID(as_uuid=True), ForeignKey("platform.app_user.id"))
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     legal_note = Column(Text)                                                        # catatan hukum Peninjau Hukum
@@ -179,6 +219,122 @@ class Relationship(Base):
     rejected_by = Column(UUID(as_uuid=True), ForeignKey("platform.app_user.id"))                                                    # alasan penolakan Manajer
     # FR-RKM-009 krit. 4: pasal dokumen target yang dicabut (wajib untuk PARTIALLY_REVOKES)
     affected_provisions = Column(JSONB, nullable=False, default=list)
+    # G7.2: terisi hanya pada relasi hasil CORRECTION; relasi lama tetap tersimpan sebagai histori.
+    corrects_relationship_id = Column(UUID(as_uuid=True), ForeignKey("corpus.relationship.id", ondelete="RESTRICT"))
+
+
+class RelationshipChangeRequest(Base):
+    """G7.2: permintaan penarikan atau koreksi atas Relationship yang sudah CONFIRMED."""
+    __tablename__ = "relationship_change_request"
+    __table_args__ = (
+        CheckConstraint("request_type IN ('RETRACTION', 'CORRECTION')", name="ck_rcr_type"),
+        CheckConstraint(
+            "state IN ('PROPOSED', 'REVISION_REQUESTED', 'APPROVED', 'REJECTED', 'CANCELLED')",
+            name="ck_rcr_state",
+        ),
+        CheckConstraint("btrim(reason) <> ''", name="ck_rcr_reason"),
+        # Source/target document tidak bisa dikoreksi: hanya empat key ini yang diterima.
+        CheckConstraint(
+            "CASE WHEN request_type = 'RETRACTION' THEN proposed_values IS NULL "
+            "WHEN jsonb_typeof(proposed_values) = 'object' THEN proposed_values <> '{}'::jsonb "
+            "AND proposed_values - ARRAY['relation_type', 'citing_provision_version_id', 'note', "
+            "'affected_provisions'] = '{}'::jsonb ELSE false END",
+            name="ck_rcr_proposed_values",
+        ),
+        CheckConstraint("request_hash ~ '^[0-9a-f]{64}$'", name="ck_rcr_request_hash"),
+        CheckConstraint(
+            "(state = 'CANCELLED') = (cancel_reason IS NOT NULL) "
+            "AND (cancel_reason IS NULL OR btrim(cancel_reason) <> '')",
+            name="ck_rcr_cancel",
+        ),
+        CheckConstraint("(state IN ('APPROVED', 'REJECTED')) = (approval_id IS NOT NULL)", name="ck_rcr_approval"),
+        CheckConstraint(
+            "(state = 'APPROVED' AND request_type = 'CORRECTION') = (result_relationship_id IS NOT NULL)",
+            name="ck_rcr_result",
+        ),
+        UniqueConstraint("maker_id", "idempotency_key", name="uq_rcr_maker_idempotency"),
+        UniqueConstraint("approval_id", name="uq_rcr_approval"),
+        UniqueConstraint("result_relationship_id", name="uq_rcr_result"),
+        # Relasi hasil harus benar-benar mengoreksi relasi yang diminta.
+        ForeignKeyConstraint(
+            ["result_relationship_id", "relationship_id"],
+            ["corpus.relationship.id", "corpus.relationship.corrects_relationship_id"],
+            name="fk_rcr_result_corrects_target", ondelete="RESTRICT",
+        ),
+        Index("uq_rcr_one_open_per_relationship", "relationship_id", unique=True,
+              postgresql_where=text("state IN ('PROPOSED', 'REVISION_REQUESTED')")),
+        Index("ix_rcr_relationship_created", "relationship_id", "created_at"),
+        S,
+    )
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    relationship_id = Column(UUID(as_uuid=True), ForeignKey("corpus.relationship.id", ondelete="RESTRICT"), nullable=False)
+    request_type = Column(String, nullable=False)
+    state = Column(String, nullable=False, default="PROPOSED", server_default="PROPOSED")
+    reason = Column(Text, nullable=False)
+    proposed_values = Column(JSONB(none_as_null=True))
+    maker_id = Column(UUID(as_uuid=True), ForeignKey("platform.app_user.id"), nullable=False)
+    last_editor_id = Column(UUID(as_uuid=True), ForeignKey("platform.app_user.id"), nullable=False)
+    legal_note = Column(Text)
+    legal_reviewer_id = Column(UUID(as_uuid=True), ForeignKey("platform.app_user.id"))
+    cancel_reason = Column(Text)
+    idempotency_key = Column(UUID(as_uuid=True), nullable=False)
+    request_hash = Column(String(64), nullable=False)  # hash payload awal; tidak berubah saat resubmit
+    approval_id = Column(UUID(as_uuid=True), ForeignKey("platform.approval.id", ondelete="RESTRICT"))
+    result_relationship_id = Column(UUID(as_uuid=True))
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=text("now()"),
+                        default=lambda: datetime.now(timezone.utc))
+
+
+class DocumentStatusHistory(Base):
+    """Append-only provenance event for a Document status transition."""
+    __tablename__ = "document_status_history"
+    __table_args__ = (
+        UniqueConstraint("id", "document_id", name="uq_document_status_history_id_document"),
+        ForeignKeyConstraint(
+            ["previous_event_id", "document_id"],
+            ["corpus.document_status_history.id", "corpus.document_status_history.document_id"],
+            name="fk_document_status_history_previous_same_document",
+        ),
+        CheckConstraint(
+            "change_source IN ('RELATIONSHIP', 'DATE', 'MANUAL_OVERRIDE', 'WITHDRAWAL', 'SYNC', 'RESTORE')",
+            name="ck_document_status_history_change_source",
+        ),
+        CheckConstraint(
+            "previous_event_id IS NULL OR previous_event_id <> id",
+            name="ck_document_status_history_not_self_previous",
+        ),
+        S,
+    )
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    document_id = Column(UUID(as_uuid=True), ForeignKey("corpus.document.id", ondelete="RESTRICT"), nullable=False)
+    previous_event_id = Column(UUID(as_uuid=True), nullable=True)
+    relationship_id = Column(UUID(as_uuid=True), ForeignKey("corpus.relationship.id", ondelete="RESTRICT"))
+    document_version_id = Column(UUID(as_uuid=True), ForeignKey("corpus.document_version.id", ondelete="RESTRICT"))
+    change_source = Column(String, nullable=False)
+    status_before = Column(String, nullable=False)
+    status_after = Column(String, nullable=False)
+    basis_before = Column(String)
+    basis_after = Column(String)
+    justification_before = Column(Text)
+    justification_after = Column(Text)
+    transitional_note_before = Column(Text)
+    transitional_note_after = Column(Text)
+    status_changed_by_before = Column(UUID(as_uuid=True), ForeignKey("platform.app_user.id"))
+    status_changed_at_before = Column(DateTime(timezone=True))
+    changed_by = Column(UUID(as_uuid=True), ForeignKey("platform.app_user.id"))
+    changed_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), server_default=func.now())
+    # "metadata" adalah nama kolom DB; metadata_json menghindari atribut reserved SQLAlchemy.
+    metadata_json = Column("metadata", JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb"))
+
+
+Index("ix_document_status_history_document_changed", DocumentStatusHistory.document_id,
+      DocumentStatusHistory.changed_at)
+Index("ix_document_status_history_relationship", DocumentStatusHistory.relationship_id)
+Index("ix_document_status_history_previous", DocumentStatusHistory.previous_event_id)
+Index("ix_document_status_history_version", DocumentStatusHistory.document_version_id)
+Index("ix_document_status_provenance_pointer", Document.status_provenance_id)
+
 
 class TaxonomyLabel(Base):
     __tablename__ = "taxonomy_label"

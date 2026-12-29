@@ -12,6 +12,7 @@ from app.compliance.reporting import router as reporting_router
 from app.compliance.router import router as compliance_router
 from app.copilot.router import router as copilot_router
 from app.corpus.review import router as review_router
+from app.corpus.relationship_change_router import router as relationship_change_router
 from app.corpus.router import router as corpus_router
 from app.corpus.sources import router as sources_router  # FR-RKM-001 registri sumber
 from app.corpus.autofetch import router as autofetch_router  # pengambilan dokumen otomatis (scheduled job)
@@ -60,6 +61,7 @@ app.include_router(corpus_router)
 app.include_router(sources_router)
 app.include_router(autofetch_router)
 app.include_router(review_router)
+app.include_router(relationship_change_router)
 app.include_router(compliance_router)
 app.include_router(applicability_router)
 app.include_router(findings_router)

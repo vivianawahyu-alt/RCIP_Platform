@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.corpus.diff_engine import compare_texts, pair_renumbered, renumber_html
 from app.corpus.models import (Change, ChangeSet, Document, DocumentVersion, Provision, ProvisionVersion,
                                RegulatorySource)
+from app.corpus.status_provenance import record_document_status_change
 from app.corpus.segmenter import Segment, segment_text
 from app.shared.errors import AppError
 from app.shared.schemas import (CitationResolveResponse, DocumentDetailDTO, DocumentVersionDetailDTO,
@@ -281,7 +282,7 @@ def ingest_version(db: Session, document: Document, filename: str, data: bytes, 
 
 # Publikasi versi: ditolak bila masih ada pasal OCR yang belum dikonfirmasi. 
 # Bila lolos, versi menjadi PUBLISHED (dikunci trigger database) dan status dokumen ditetapkan IN_FORCE, atau NOT_YET_IN_FORCE bila tanggal berlakunya di masa depan.
-def publish_version(db: Session, dv: DocumentVersion) -> None:
+def publish_version(db: Session, dv: DocumentVersion, changed_by=None):
     if dv.state not in (VersionState.SEGMENTED_DRAFT.value, VersionState.UNDER_CORRECTION.value):
         raise AppError(409, "INVALID_STATE", f"Versi berstatus {dv.state} tidak dapat dipublikasikan")
     # FR-RKM-004: teks hasil OCR wajib dikonfirmasi/dikoreksi analis sebelum versi dibekukan
@@ -292,14 +293,29 @@ def publish_version(db: Session, dv: DocumentVersion) -> None:
         raise AppError(409, "LOW_CONFIDENCE_UNCONFIRMED",
                        f"{pending} pasal hasil OCR belum dikonfirmasi; klik Konfirmasi teks atau Koreksi teks dulu",
                        {"pending": pending})
+    # Serialisasi publish per dokumen agar dua versi yang dipublikasikan bersamaan tidak
+    # meninggalkan status berdasarkan versi yang lebih lama.
+    doc = db.scalar(select(Document).where(Document.id == dv.document_id).with_for_update()
+                    .execution_options(populate_existing=True))
+    if doc is None:
+        raise AppError(404, "DOCUMENT_NOT_FOUND", "Dokumen versi tidak ditemukan")
     dv.state = VersionState.PUBLISHED.value
-    doc = db.get(Document, dv.document_id)
-    # FR-RKM-007: tanggal berlaku di masa depan → dokumen "belum berlaku" (NOT_YET_IN_FORCE)
-    doc.status = (DocumentStatus.NOT_YET_IN_FORCE.value if dv.effective_date > date.today()
-                  else DocumentStatus.IN_FORCE.value)
-        # FR-RKM-010: dasar status = tanggal berlaku versi yang terbit
-    doc.status_basis, doc.status_justification, doc.transitional_note = "DATE", None, None
-    doc.status_changed_at = func.now()
+    db.flush()
+    latest_published = db.scalar(select(DocumentVersion).where(
+        DocumentVersion.document_id == doc.id, DocumentVersion.state == VersionState.PUBLISHED.value)
+        .order_by(DocumentVersion.version_number.desc()).limit(1))
+    if latest_published is None:
+        raise AppError(409, "PUBLISHED_VERSION_NOT_FOUND", "Versi terbit tidak ditemukan setelah publikasi")
+    # FR-RKM-007: status diturunkan dari effective_date versi terbit terbaru.
+    status_after = (DocumentStatus.NOT_YET_IN_FORCE.value if latest_published.effective_date > date.today()
+                    else DocumentStatus.IN_FORCE.value)
+    # FR-RKM-010: dasar status = tanggal berlaku versi terbit yang terbaru.
+    return record_document_status_change(
+        db, doc, status_after=status_after, change_source="DATE", changed_by=changed_by,
+        basis_after="DATE", justification_after=None, transitional_note_after=None,
+        document_version_id=latest_published.id,
+        metadata={"effective_date": latest_published.effective_date.isoformat(), "trigger": "VERSION_PUBLISHED"},
+    )
 
 
 # Dijalankan Celery worker setiap jam: dokumen NOT_YET_IN_FORCE yang tanggal berlakunya sudah tiba diubah menjadi IN_FORCE, dan dicatat di jejak audit sebagai aksi sistem.
@@ -307,18 +323,27 @@ def activate_due_documents(db: Session) -> list[str]:
     """FR-RKM-010: dokumen NOT_YET_IN_FORCE otomatis menjadi IN_FORCE saat tanggal berlakunya tiba."""
     from app.platform.governance import audit
     activated = []
-    for doc in db.scalars(select(Document).where(Document.status == DocumentStatus.NOT_YET_IN_FORCE.value)):
+    for doc in db.scalars(select(Document).where(
+            Document.status == DocumentStatus.NOT_YET_IN_FORCE.value,
+            Document.status_basis == "DATE").with_for_update(skip_locked=True)):
         latest = db.scalar(select(DocumentVersion).where(
             DocumentVersion.document_id == doc.id, DocumentVersion.state == VersionState.PUBLISHED.value)
             .order_by(DocumentVersion.version_number.desc()).limit(1))
         if latest and latest.effective_date <= date.today():
-            doc.status = DocumentStatus.IN_FORCE.value
-            doc.status_basis, doc.status_changed_by, doc.status_changed_at = "DATE", None, func.now()
-            # actor_id None = principal sistem; dasar perubahan = tanggal berlaku
-            audit(db, None, "STATUS_AUTO_TRANSITIONED", "document", doc.id,
-                  before={"status": DocumentStatus.NOT_YET_IN_FORCE.value},
-                  after={"status": doc.status, "basis": "DATE", "effective_date": str(latest.effective_date)})
-            activated.append(str(doc.id))
+            # Actor None = principal sistem; helper mengunci dokumen dan mengaitkan versi pemicu.
+            status_event = record_document_status_change(
+                db, doc, status_after=DocumentStatus.IN_FORCE.value, change_source="DATE", changed_by=None,
+                basis_after="DATE", justification_after=None, transitional_note_after=None,
+                document_version_id=latest.id,
+                metadata={"effective_date": latest.effective_date.isoformat(), "trigger": "AUTOMATIC_ACTIVATION"},
+            )
+            if status_event is not None:
+                audit(db, None, "STATUS_AUTO_TRANSITIONED", "document", doc.id,
+                      before={"status": status_event.status_before, "basis": status_event.basis_before},
+                      after={"status": status_event.status_after, "basis": "DATE",
+                             "effective_date": str(latest.effective_date),
+                             "provenance_event_id": str(status_event.id)})
+                activated.append(str(doc.id))
     return activated
 
 
